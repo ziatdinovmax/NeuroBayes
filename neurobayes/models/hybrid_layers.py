@@ -4,6 +4,8 @@ import numpyro
 import numpyro.distributions as dist
 import jax
 import jax.numpy as jnp
+import numpy as np
+import flax.linen as nn
 
 
 
@@ -135,8 +137,16 @@ def partial_bayesian_conv(x: jnp.ndarray,
                           ) -> jnp.ndarray:
     """
     Implements a partially Bayesian convolutional layer where specific input-output
-    channel pairs can be specified as probabilistic.
+    channel pairs can be specified as probabilistic. Supports 1D, 2D and 3D inputs
+    and mirrors ConvLayerModule: conv (stride 1, 'SAME') -> activation -> max pool (2, 'VALID').
     """
+    if input_dim not in (1, 2, 3):
+        raise ValueError(f"Unsupported input dimension: {input_dim}")
+    if pretrained_kernel.ndim != input_dim + 2:
+        raise ValueError(
+            f"Kernel of {layer_name} has shape {pretrained_kernel.shape}, "
+            f"which is inconsistent with input_dim={input_dim}")
+
     if prob_channels is not None:
         # Initialize with pretrained values
         kernel = pretrained_kernel
@@ -146,21 +156,21 @@ def partial_bayesian_conv(x: jnp.ndarray,
         in_c_idx = jnp.array([ic for ic, _ in prob_channels])
         out_c_idx = jnp.array([oc for _, oc in prob_channels])
 
-        # For each kernel spatial location, sample the specified channel pairs
-        kernel_shape = kernel.shape
-        for h in range(kernel_shape[0]):
-            for w in range(kernel_shape[1]):
-                # Get current values for probabilistic weights at this spatial location
-                prob_weight_values = kernel[h, w, in_c_idx, out_c_idx]
+        # For each kernel spatial location, sample the specified channel pairs.
+        # Flax conv kernels have shape (*spatial, in_channels, out_channels).
+        for pos in np.ndindex(*kernel.shape[:-2]):
+            # Get current values for probabilistic weights at this spatial location
+            prob_weight_values = kernel[pos + (in_c_idx, out_c_idx)]
 
-                # Sample new values for weights
-                new_prob_weights = numpyro.sample(
-                    f"{layer_name}_kernel_prob_{h}_{w}",
-                    dist.Normal(prob_weight_values, priors_sigma)
-                )
+            # Sample new values for weights
+            pos_str = "_".join(str(p) for p in pos)
+            new_prob_weights = numpyro.sample(
+                f"{layer_name}_kernel_prob_{pos_str}",
+                dist.Normal(prob_weight_values, priors_sigma)
+            )
 
-                # Update only the probabilistic weights
-                kernel = kernel.at[h, w, in_c_idx, out_c_idx].set(new_prob_weights)
+            # Update only the probabilistic weights
+            kernel = kernel.at[pos + (in_c_idx, out_c_idx)].set(new_prob_weights)
 
         # Sample new bias values for outputs
         new_prob_biases = numpyro.sample(
@@ -175,31 +185,22 @@ def partial_bayesian_conv(x: jnp.ndarray,
         # Full Bayesian layer
         kernel = numpyro.sample(
             f"{layer_name}_kernel",
-            dist.Normal(pretrained_kernel, priors_sigma).to_event(4)
+            dist.Normal(pretrained_kernel, priors_sigma).to_event(pretrained_kernel.ndim)
         )
         bias = numpyro.sample(
             f"{layer_name}_bias",
             dist.Normal(pretrained_bias, priors_sigma).to_event(1)
         )
 
-    # Apply convolution using JAX operations
-    if input_dim == 1:
-        x = jax.lax.conv_general_dilated(
-            x[..., None],  # Add channel dim
-            kernel[..., None, :],  # Reshape kernel for 1D conv
-            window_strides=(1,),
-            padding='SAME',
-            dimension_numbers=('NWHC', 'WHIO', 'NWHC')
-        )
-
-    elif input_dim == 2:
-        x = jax.lax.conv_general_dilated(
-            x,
-            kernel,
-            window_strides=(1, 1),
-            padding='SAME',
-            dimension_numbers=('NHWC', 'HWIO', 'NHWC')
-        )
+    # Channels-last convolution, matching flax.linen.Conv(padding='SAME', strides=1)
+    spatial = "DHW"[-input_dim:]
+    x = jax.lax.conv_general_dilated(
+        x,
+        kernel,
+        window_strides=(1,) * input_dim,
+        padding='SAME',
+        dimension_numbers=(f"N{spatial}C", f"{spatial}IO", f"N{spatial}C")
+    )
 
     # Add bias
     x = x + bias
@@ -208,25 +209,8 @@ def partial_bayesian_conv(x: jnp.ndarray,
     if activation is not None:
         x = activation(x)
 
-    # Apply max pooling
-    if input_dim == 1:
-        x = jax.lax.reduce_window(
-            x,
-            -jnp.inf,
-            jax.lax.max,
-            window_dimensions=(1, 2, 1),
-            window_strides=(1, 2, 1),
-            padding='SAME'
-        )
-    elif input_dim == 2:
-        x = jax.lax.reduce_window(
-            x,
-            -jnp.inf,
-            jax.lax.max,
-            window_dimensions=(1, 2, 2, 1),
-            window_strides=(1, 2, 2, 1),
-            padding='SAME'
-        )
+    # Max pooling, matching get_conv_and_pool_ops (flax default padding='VALID')
+    x = nn.max_pool(x, window_shape=(2,) * input_dim, strides=(2,) * input_dim)
 
     return x
 
@@ -321,12 +305,13 @@ def partial_bayesian_attention(x, pretrained_params, prob_neurons, priors_sigma,
     # Apply the partial Bayesian treatment to the reshaped output projection
     if prob_neurons.get('out', None) is not None:
         # Convert 3D indices to 2D indices for the reshaped kernel
+        # Flax's output kernel has shape (num_heads, head_dim, features), so each
+        # triplet is (head_idx, head_dim_idx, feature_idx). Row index in the
+        # reshaped (num_heads * head_dim, features) kernel is head_idx * head_dim + head_dim_idx.
         out_prob_indices = []
-        for idx in prob_neurons['out']:
-            # Map (in_idx, head_idx, out_idx) to flattened index
-            in_idx, head_idx, out_idx = idx
-            flattened_in_idx = head_idx * head_dim + out_idx
-            out_prob_indices.append((flattened_in_idx, out_idx))
+        for head_idx, dim_idx, feat_idx in prob_neurons['out']:
+            flattened_in_idx = head_idx * head_dim + dim_idx
+            out_prob_indices.append((flattened_in_idx, feat_idx))
 
         # Apply Bayesian treatment to selected weights in flattened kernel
         in_idx = jnp.array([idx[0] for idx in out_prob_indices])

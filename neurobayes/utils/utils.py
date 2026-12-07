@@ -7,7 +7,6 @@ import jax
 import jax.numpy as jnp
 
 import numpy as np
-import matplotlib.pyplot as plt
 
 import numpyro
 
@@ -154,7 +153,7 @@ def get_prior_means_from_samples(params_numpyro: Dict[str, jnp.ndarray]) -> Dict
 
 def get_init_vals_dict(nn_params):
     if jax.config.x64_enabled:
-        nn_params = jax.tree_map(promote_to_x64, nn_params)
+        nn_params = jax.tree_util.tree_map(promote_to_x64, nn_params)
     nn_params_ref = {}
     for k, layer in nn_params.items():
         for param_name, param_vals in layer.items():
@@ -275,6 +274,10 @@ def get_rhats(model):
 
 
 def plot_rhats(model):
+    try:
+        import matplotlib.pyplot as plt
+    except ImportError as e:
+        raise ImportError("plot_rhats requires matplotlib (pip install matplotlib)") from e
     rhats = get_rhats(model)
     plt.hist(rhats, bins=20, color='green', alpha=0.6)
     plt.xlabel('r_hat', fontsize=14)
