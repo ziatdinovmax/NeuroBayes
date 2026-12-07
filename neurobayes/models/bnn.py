@@ -18,6 +18,41 @@ from numpyro.contrib.module import random_flax_module
 from ..utils import put_on_device, flatten_params_dict, MCMCDiagnostics
 
 
+def pretrained_prior_mean(pretrained: Dict, name: str, shape: Tuple[int, ...]) -> jnp.ndarray:
+    """
+    Pretrained value of the network parameter named `name`, as passed to the
+    prior by numpyro's random_flax_module: the dotted path of the parameter in
+    the Flax params tree, e.g. 'TransformerBlock_0.TransformerAttentionModule_0.
+    Block0_Attention.query.kernel'.
+
+    `pretrained` is normally the full params tree of the same architecture
+    (e.g. DeterministicNN.state.params), looked up by that path. For backward
+    compatibility a flat {layer_name: {'kernel': ..., 'bias': ...}} dict, or a
+    tree whose layers are found by flattening, is also accepted.
+    """
+    path = name.split('.')
+    candidates = []
+    node = pretrained
+    for key in path:
+        node = node.get(key) if isinstance(node, dict) else None
+        if node is None:
+            break
+    candidates.append(node)
+    layer, param = path[-2], path[-1]
+    candidates.append(pretrained.get(layer, {}).get(param) if isinstance(pretrained.get(layer), dict) else None)
+    flat = flatten_params_dict(pretrained)
+    candidates.append(flat.get(layer, {}).get(param) if isinstance(flat.get(layer), dict) else None)
+
+    for value in candidates:
+        if value is not None:
+            if tuple(jnp.shape(value)) != tuple(shape):
+                raise ValueError(f"Pretrained value for '{name}' has shape {jnp.shape(value)}, "
+                                 f"but the network parameter has shape {tuple(shape)}")
+            return value
+    raise KeyError(f"No pretrained value for network parameter '{name}'. Pass the params "
+                   "tree of the same architecture, e.g. DeterministicNN(...).state.params")
+
+
 class BNN:
     """
     A Bayesian Neural Network (BNN) for both regression and classification tasks.
@@ -73,15 +108,9 @@ class BNN:
             priors_sigma: float = 1.0,
             **kwargs) -> None:
         
-        pretrained_priors = (flatten_params_dict(self.pretrained_priors) 
-                             if self.pretrained_priors is not None else None)
-        
         def prior(name, shape):
-            if pretrained_priors is not None:
-                param_path = name.split('.')
-                layer_name = param_path[-2]
-                param_type = param_path[-1]  # kernel or bias
-                return dist.Normal(pretrained_priors[layer_name][param_type], priors_sigma)
+            if self.pretrained_priors is not None:
+                return dist.Normal(pretrained_prior_mean(self.pretrained_priors, name, shape), priors_sigma)
             return dist.Normal(0., priors_sigma)
         
         input_shape = X.shape[1:] if X.ndim > 2 else (X.shape[-1],)

@@ -66,11 +66,7 @@ ARCHS = {
 
 @pytest.mark.parametrize("kind", [
     "mlp", "conv1d", "conv2d",
-    pytest.param("transformer", marks=pytest.mark.xfail(
-        strict=True, raises=KeyError,
-        reason="Known bug: BNN pretrained priors are looked up by the module that owns "
-               "'kernel'/'bias'; Transformer attention ('query'), LayerNorm ('scale') and "
-               "Embed ('embedding') parameters are not found")),
+    "transformer",
 ])
 def test_bnn_with_pretrained_priors_reproduces_network(kind):
     X = data_for(kind)
@@ -218,3 +214,19 @@ def test_swa_average_is_mean_of_collected_weights():
     for a, b in zip(jax.tree_util.tree_leaves(det.state.params), jax.tree_util.tree_leaves(expected)):
         assert jnp.allclose(a, b, atol=1e-6)
 
+
+
+def test_pretrained_priors_accept_flat_dict_and_check_shapes():
+    """Backward compatibility: a flat {layer: {kernel, bias}} dict still works,
+    and a mismatched architecture fails with a clear error."""
+    X = data_for("mlp")
+    det = deterministic(ARCHS["mlp"](), X)
+    flat = {layer: p for module in det.state.params.values() for layer, p in module.items()}
+    tr = at_prior_mean(nb.BNN(det.model, pretrained_priors=flat).model, X)
+    assert jnp.allclose(tr["mu"]["value"], det.predict(X), atol=ATOL)
+
+    other = deterministic(nb.FlaxMLP([4, 5], 1), X)          # different hidden size
+    with pytest.raises(ValueError, match="shape"):
+        at_prior_mean(nb.BNN(det.model, pretrained_priors=other.state.params).model, X)
+    with pytest.raises(KeyError, match="No pretrained value"):
+        at_prior_mean(nb.BNN(det.model, pretrained_priors={"Dense9": {}}).model, X)
