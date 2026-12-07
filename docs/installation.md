@@ -6,7 +6,7 @@ nav_order: 2
 
 # Installation
 
-NeuroBayes requires Python 3.9 or later and is built on JAX, NumPyro, and Flax. For the latest version or to contribute to the project, you can install from source:
+NeuroBayes requires Python 3.10 or later and is built on JAX, NumPyro, and Flax. For the latest version or to contribute to the project, you can install from source:
 
 ```bash
 git clone https://github.com/ziatdinovmax/NeuroBayes.git

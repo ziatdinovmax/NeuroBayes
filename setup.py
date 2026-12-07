@@ -13,7 +13,7 @@ with open(os.path.join(module_dir, 'neurobayes/__version__.py')) as f:
 if __name__ == "__main__":
     setup(
         name='NeuroBayes',
-        python_requires='>=3.9',
+        python_requires='>=3.10',
         version=__version__,
         description='Fully and Partially Bayesian Neural Networks',
         long_description=open(os.path.join(module_dir, 'README.md')).read(),
