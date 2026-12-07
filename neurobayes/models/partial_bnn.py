@@ -120,10 +120,14 @@ class PartialBNN:
                 Defaults to ().
             select_neurons_config (Optional[Dict], optional): Configuration for selecting 
                 probabilistic neurons after deterministic training. Should contain:
-                - method: str - Selection method ('variance', 'gradient', etc.)
-                - layer_names: List[str] - Names of layers to make partially Bayesian
-                - num_pairs_per_layer: int - Number of weight pairs to select per layer
-                - Additional method-specific parameters
+                - method: str - 'magnitude', 'gradient', 'variance', 'clustering' or 'random'
+                - layer_names: List[str] - Layers to make partially Bayesian (they are made
+                    probabilistic even if not listed in probabilistic_layer_names)
+                - num_pairs_per_layer: int - Number of weights (dense), channel pairs (conv) or
+                    total attention weights to select per layer; or instead
+                - num_params_per_layer: int - Budget counted in kernel weights for every layer type
+                - rng_key (optional) - Seed for 'random'/'clustering'; defaults to the fit's rng_key
+                - Additional method-specific parameters (threshold, n_clusters)
             max_num_restarts: Maximum number of fitting attempts for single chain. 
                 Ignored if num_chains > 1. Defaults to 1.
             min_accept_prob: Minimum acceptance probability threshold. 

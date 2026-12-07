@@ -68,16 +68,32 @@ pbn.fit(X, y,
         select_neurons_config={
             'method': 'variance',  # Method for selection
             'layer_names': ['Dense0', 'Dense2'],  # Layers to partially Bayesianize
-            'num_pairs_per_layer': 10  # Number of weight pairs per layer
+            'num_pairs_per_layer': 10  # Number of weights per layer
         })
 ```
+Layers listed in `layer_names` are made probabilistic automatically. Every selection
+contains exactly the requested number of distinct weights and is reproducible: the
+fit's `rng_key` is used unless the config provides its own `'rng_key'`. Biases of the
+output units touched by the selected weights are also made Bayesian (one per unit).
+
+For conv layers a "pair" is an (input channel, output channel) pair covering all
+`prod(kernel_size)` weights between them. To give layers of different types comparable
+budgets, use `'num_params_per_layer'` (counted in kernel weights) instead of
+`'num_pairs_per_layer'`.
+
 ### Selection Methods
 NeuroBayes supports several methods for automatically selecting important weights:
 
-- variance: Select weights with highest variance during training
+- variance: Select weights with highest variance during training (uses weight snapshots from the
+  SWA phase of deterministic training, by default the last 5% of epochs, so it needs enough epochs)
 - gradient: Select weights with largest gradients
 - magnitude: Select weights with largest magnitude
 - clustering: Group weights and select representatives from each cluster
+- random: Select weights uniformly at random (a useful baseline)
+
+`select_neurons_config` is only used when the deterministic network is trained inside
+`fit()`. With pre-trained `deterministic_weights`, call `nb.select_bayesian_components`
+on your trained `DeterministicNN` and pass the result as `probabilistic_neurons`.
 
 ## Classification with Partial BNNs
 
