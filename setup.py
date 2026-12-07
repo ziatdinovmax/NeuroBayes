@@ -28,8 +28,14 @@ if __name__ == "__main__":
             'jax>=0.4.0',
             'jaxlib>=0.4.0',
             'numpyro>=0.13.0',
-            'flax>=0.8.4'
+            'flax>=0.8.4',
+            'optax',
+            'tqdm'
         ],
+        extras_require={
+            'plot': ['matplotlib>=3.7.0'],
+            'clustering': ['scikit-learn'],
+        },
         classifiers=['Programming Language :: Python',
                      'Development Status :: 3 - Alpha',
                      'Intended Audience :: Science/Research',

@@ -1,11 +1,21 @@
 import jax.numpy as jnp
-from sklearn.cluster import KMeans
 from enum import Enum
 from typing import Dict, List, Tuple, Optional, Union
 import numpy as np
 
 from .transformer import FlaxTransformer
 from ..utils import flatten_params_dict, flatten_transformer_params_dict
+
+
+def _kmeans(n_clusters: int):
+    """KMeans estimator; scikit-learn is only required for clustering-based selection."""
+    try:
+        from sklearn.cluster import KMeans
+    except ImportError as e:
+        raise ImportError(
+            "The 'clustering' selection method requires scikit-learn "
+            "(pip install scikit-learn)") from e
+    return KMeans(n_clusters=n_clusters)
 
 
 class SelectionMethod(Enum):
@@ -118,7 +128,7 @@ def _select_by_clustering(
     weights_np = np.array(weights)
     
     if layer_type == 'embedding':
-        kmeans = KMeans(n_clusters=n_clusters)
+        kmeans = _kmeans(n_clusters)
         clusters = kmeans.fit_predict(weights_np)
         
         pairs = []
@@ -147,7 +157,7 @@ def _select_by_clustering(
             
             pairs.extend(zip(selected_embs.tolist(), selected_feats.tolist()))
     else:
-        kmeans_in = KMeans(n_clusters=n_clusters)
+        kmeans_in = _kmeans(n_clusters)
         clusters_in = kmeans_in.fit_predict(weights_np)
         
         pairs = []
@@ -169,7 +179,7 @@ def _select_by_clustering(
                 
                 pairs.extend(zip(selected_inputs.tolist(), selected_outputs.tolist()))
         
-        kmeans_out = KMeans(n_clusters=n_clusters)
+        kmeans_out = _kmeans(n_clusters)
         clusters_out = kmeans_out.fit_predict(weights_np.T)
         
         pairs_per_output_cluster = num_pairs_per_cluster - pairs_per_input_cluster
@@ -279,11 +289,11 @@ def _select_by_clustering_conv(
         layer_type: Type of convolution layer ('conv1d' or 'conv2d')
     """
     # Cluster input channels
-    kmeans_in = KMeans(n_clusters=n_clusters)
+    kmeans_in = _kmeans(n_clusters)
     clusters_in = kmeans_in.fit_predict(weights_in)
     
     # Cluster output channels
-    kmeans_out = KMeans(n_clusters=n_clusters)
+    kmeans_out = _kmeans(n_clusters)
     clusters_out = kmeans_out.fit_predict(weights_out)
     
     pairs = []
@@ -493,7 +503,7 @@ def _select_attention_by_clustering(
     weights_2d = weights.reshape(input_dim, -1)
     weights_np = np.array(weights_2d)
     
-    kmeans = KMeans(n_clusters=n_clusters)
+    kmeans = _kmeans(n_clusters)
     clusters = kmeans.fit_predict(weights_np)
     
     triplets = []
