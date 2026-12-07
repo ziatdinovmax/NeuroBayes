@@ -96,7 +96,7 @@ def _np_add(a, idx, val):
 # ConvNet (neuron-level Bayesian conv layers)
 # ----------------------------------------------------------------------------
 
-@pytest.mark.parametrize("input_dim, spatial", [(1, (7,)), (2, (7, 7)), (1, (8,)), (2, (8, 8))])
+@pytest.mark.parametrize("input_dim, spatial", [(1, (7,)), (2, (7, 7)), (1, (8,)), (2, (8, 8)), (3, (5, 5, 5))])
 def test_partial_conv_matches_deterministic(input_dim, spatial):
     net = nb.FlaxConvNet(input_dim=input_dim, conv_layers=[3, 4], fc_layers=[5], target_dim=1)
     X = jax.random.normal(jax.random.PRNGKey(0), (4, *spatial, 2))
