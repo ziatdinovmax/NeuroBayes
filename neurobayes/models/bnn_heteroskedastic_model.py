@@ -5,7 +5,7 @@ import numpyro
 import numpyro.distributions as dist
 from numpyro.contrib.module import random_flax_module
 
-from .bnn_heteroskedastic import HeteroskedasticBNN
+from .bnn_heteroskedastic import HeteroskedasticBNN, noise_scale
 
 class VarianceModelHeteroskedasticBNN(HeteroskedasticBNN):
     """
@@ -13,7 +13,9 @@ class VarianceModelHeteroskedasticBNN(HeteroskedasticBNN):
 
     Args:
         architecture: a Flax model.
-        variance_model (Callable): Function to compute the variance given inputs and parameters.
+        variance_model (Callable): Function computing the noise *variance* given inputs
+            and parameters. The "sig" site and predict_noise() give the noise standard
+            deviation, sqrt(variance).
         variance_model_prior (Callable): Function to sample prior parameters for the variance model.
     """
     def __init__(self,
@@ -40,7 +42,7 @@ class VarianceModelHeteroskedasticBNN(HeteroskedasticBNN):
 
         # Sample noise variance according to the provided model
         var_params = self.variance_model_prior()
-        sig = numpyro.deterministic("sig", self.variance_model(X, var_params))
+        sig = numpyro.deterministic("sig", noise_scale(self.variance_model(X, var_params)))
         
         # Score against the observed data points
         numpyro.sample("y", dist.Normal(mu, sig), obs=y)
