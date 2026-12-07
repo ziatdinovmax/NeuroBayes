@@ -201,3 +201,61 @@ def test_one_bias_per_touched_output(mlp_det):
     sites = sample_sites(model, X)
     assert sites["Dense1_kernel_prob"] == (3,)
     assert sites["Dense1_bias_prob"] == (2,)
+
+
+# ----------------------------------------------------------------------------
+# Review follow-ups
+# ----------------------------------------------------------------------------
+
+def test_layer_from_earlier_selection_does_not_become_fully_bayesian(mlp_det):
+    _, X, y = mlp_det
+    model = nb.PartialBayesianMLP(nb.FlaxMLP([8, 6], 1), probabilistic_layer_names=["Dense2"],
+                                  probabilistic_neurons={"Dense0": [(0, 1)]})
+    model.fit(X, y, num_warmup=5, num_samples=5, sgd_epochs=20, progress_bar=False,
+              select_neurons_config={'method': 'random', 'layer_names': ['Dense1'],
+                                     'num_pairs_per_layer': 3})
+    cfg = {c['layer_name']: c for c in model.layer_configs}
+    assert not cfg['Dense0']['is_probabilistic']        # back to its architecture status
+    assert cfg['Dense1']['is_probabilistic'] and cfg['Dense2']['is_probabilistic']
+    assert not any(k.startswith("Dense0") for k in model.get_samples())
+
+
+def test_threshold_can_empty_some_attention_components(transformer_det):
+    from neurobayes.flax_nets.parameter_selection import ATTENTION_COMPONENTS
+    attn = transformer_det.get_params()["TransformerBlock_0"]["TransformerAttentionModule_0"]["Block0_Attention"]
+    max_abs = {c: float(jnp.abs(attn[c]["kernel"]).max()) for c in ATTENTION_COMPONENTS}
+    threshold = min(max_abs.values())                     # empties at least one component
+    sel = select_bayesian_components(transformer_det, ["Block0_Attention"], method="magnitude",
+                                     num_pairs_per_layer=40, threshold=threshold)["Block0_Attention"]
+    assert 0 < len(sel) < 4 and all(sel.values())
+    configs = [{'layer_name': 'Block0_Attention', 'is_probabilistic': False}]
+    assign_probabilistic_neurons(configs, {"Block0_Attention": {**sel, "query": []}})
+    assert "query" not in configs[0]['probabilistic_neurons']
+    with pytest.raises(ValueError, match="above threshold"):
+        select_bayesian_components(transformer_det, ["Block0_Attention"], method="magnitude",
+                                   num_pairs_per_layer=40, threshold=1e9)
+
+
+def test_threshold_leaving_dense_layer_empty_raises(mlp_det):
+    det, _, _ = mlp_det
+    with pytest.raises(ValueError, match="above threshold"):
+        select_bayesian_components(det, ["Dense1"], method="magnitude",
+                                   num_pairs_per_layer=5, threshold=1e9)
+
+
+def test_variance_without_snapshots_explains_why():
+    X = jnp.linspace(-1, 1, 10)[:, None]
+    det = DeterministicNN(nb.FlaxMLP([4], 1), (1,))
+    det.train(X, X[:, 0], epochs=5)                         # too short for default SWA collection
+    with pytest.raises(ValueError, match="swa_config"):
+        select_bayesian_components(det, ["Dense0"], method="variance", num_pairs_per_layer=2)
+
+
+def test_second_fit_warning_wording(mlp_det):
+    _, X, y = mlp_det
+    model = nb.PartialBayesianMLP(nb.FlaxMLP([8, 6], 1), probabilistic_layer_names=["Dense2"])
+    model.fit(X, y, num_warmup=2, num_samples=2, sgd_epochs=5, progress_bar=False)
+    with pytest.warns(UserWarning, match="previous fit"):
+        model.fit(X, y, num_warmup=2, num_samples=2, progress_bar=False,
+                  select_neurons_config={'method': 'magnitude', 'layer_names': ['Dense1'],
+                                         'num_pairs_per_layer': 2})

@@ -320,11 +320,15 @@ def select_bayesian_attention_weights(
     for c, k in zip(components, _split_evenly(num_pairs, sizes)):
         if k == 0:
             continue
-        result[c] = _select_attention_component(
+        selection = _select_attention_component(
             weights[c]['kernel'], method, k, rng,
             grads=None if grads is None else grads[c]['kernel'],
             history=None if param_history is None else param_history[c]['kernel'],
             threshold=threshold, n_clusters=n_clusters)
+        if selection:  # a threshold can leave a component empty
+            result[c] = selection
+    if not result:
+        raise ValueError(f"No attention weights above threshold {threshold}")
     return result
 
 
@@ -406,7 +410,12 @@ def select_bayesian_components(
     history = None
     if method == SelectionMethod.VARIANCE:
         if not getattr(model, 'params_history', None):
-            raise ValueError("No parameter history available for variance-based selection.")
+            raise ValueError(
+                "No parameter history available for variance-based selection. Weight "
+                "snapshots are collected during the SWA phase of deterministic training "
+                "(by default only the last 5% of epochs), so very short training collects "
+                "none. Train for more epochs or start SWA earlier, e.g. "
+                "swa_config={'start_pct': 0.5}.")
         history = [flatten_fn(p) for p in model.params_history]
 
     selected = {}
@@ -461,6 +470,8 @@ def select_bayesian_components(
             selected[layer_name] = select_bayesian_weights(
                 layer_type='embedding' if is_embedding else 'dense',
                 token_frequencies=freqs, **kwargs)
+        if not selected[layer_name]:
+            raise ValueError(f"No weights in layer {layer_name} above threshold {threshold}")
 
     return selected
 
@@ -485,10 +496,11 @@ def assign_probabilistic_neurons(layer_configs: List[Dict],
     Attach neuron-level selections to layer configs (in place).
 
     Layers with a selection are made probabilistic even if they were not listed
-    in probabilistic_layer_names / num_probabilistic_layers; layers without one
-    keep their previous probabilistic status and are treated as fully Bayesian
-    if probabilistic. Duplicate indices are removed and unknown layer names or
-    empty selections raise an error.
+    in probabilistic_layer_names / num_probabilistic_layers. Layers without one
+    get back the probabilistic status they had from the architecture config, so
+    a layer that was only probabilistic because of an earlier selection does not
+    silently become fully Bayesian. Duplicate indices are removed; empty attention
+    components are dropped. Unknown layer names or empty selections raise an error.
     """
     probabilistic_neurons = dict(probabilistic_neurons or {})
     known = [c['layer_name'] for c in layer_configs]
@@ -497,9 +509,9 @@ def assign_probabilistic_neurons(layer_configs: List[Dict],
         raise ValueError(f"probabilistic_neurons refers to unknown layers {unknown}. "
                          f"Available layers: {known}")
 
-    def dedupe(indices, name):
+    def dedupe(indices, name, allow_empty=False):
         unique = list(dict.fromkeys(tuple(int(i) for i in idx) for idx in indices))
-        if not unique:
+        if not unique and not allow_empty:
             raise ValueError(f"Empty selection of probabilistic neurons for {name}")
         if len(unique) < len(indices):
             warnings.warn(f"Removed {len(indices) - len(unique)} duplicate indices for {name}",
@@ -508,13 +520,17 @@ def assign_probabilistic_neurons(layer_configs: List[Dict],
 
     for config in layer_configs:
         name = config['layer_name']
+        # Probabilistic status from the architecture config, before any selection
+        base = config.setdefault('base_is_probabilistic', config['is_probabilistic'])
         sel = probabilistic_neurons.get(name)
         if sel is not None:
             if isinstance(sel, dict):
-                sel = {comp: dedupe(idx, f"{name}/{comp}") for comp, idx in sel.items() if idx is not None}
+                sel = {comp: dedupe(idx, f"{name}/{comp}", allow_empty=True)
+                       for comp, idx in sel.items() if idx is not None}
+                sel = {comp: idx for comp, idx in sel.items() if idx}
                 if not sel:
                     raise ValueError(f"Empty selection of probabilistic neurons for {name}")
             else:
                 sel = dedupe(sel, name)
-            config['is_probabilistic'] = True
+        config['is_probabilistic'] = True if sel is not None else base
         config['probabilistic_neurons'] = sel

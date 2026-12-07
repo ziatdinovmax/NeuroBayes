@@ -345,7 +345,8 @@ class PartialBayesianTransformer(BNN):
             
         elif select_neurons_config is not None:
             warnings.warn(
-                "select_neurons_config is ignored because deterministic_weights were provided. "
+                "select_neurons_config is ignored because deterministic weights already exist "
+                "(passed as deterministic_weights, or trained by a previous fit()). "
                 "Run select_bayesian_components on the trained DeterministicNN and pass the "
                 "result as probabilistic_neurons instead.", stacklevel=2)
 

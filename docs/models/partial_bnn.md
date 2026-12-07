@@ -84,7 +84,8 @@ budgets, use `'num_params_per_layer'` (counted in kernel weights) instead of
 ### Selection Methods
 NeuroBayes supports several methods for automatically selecting important weights:
 
-- variance: Select weights with highest variance during training
+- variance: Select weights with highest variance during training (uses weight snapshots from the
+  SWA phase of deterministic training, by default the last 5% of epochs, so it needs enough epochs)
 - gradient: Select weights with largest gradients
 - magnitude: Select weights with largest magnitude
 - clustering: Group weights and select representatives from each cluster
