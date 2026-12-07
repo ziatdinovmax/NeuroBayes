@@ -182,10 +182,6 @@ def test_classification_probs_and_likelihood_match_training_loss(partial):
     assert jnp.allclose(nll, len(y) * ce, rtol=1e-5)
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "Known bug: FlaxMLP(classification=True) already applies softmax and the "
-    "(partial) BNN applies softmax again, so probabilities are squashed towards "
-    "uniform (at most e/(1+e) ~ 0.73 for two classes)"))
 @pytest.mark.parametrize("partial", [False, True])
 def test_classification_flag_does_not_double_softmax(partial):
     X = data_for("mlp")
