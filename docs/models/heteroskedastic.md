@@ -49,19 +49,23 @@ het_bnn.fit(X, y,
 # Make predictions
 mean, variance = het_bnn.predict(X_test)
 
-# Separately access the predicted noise
-noise_mean, noise_var = het_bnn.predict_noise(X_test)
+# Separately access the predicted noise: posterior mean of the noise standard
+# deviation and the posterior variance of that standard deviation
+noise_std, noise_std_var = het_bnn.predict_noise(X_test)
 ```
 
+The variance head outputs the noise **variance**, both in deterministic pre-training and in the
+Bayesian models; `predict_noise` returns the noise **standard deviation**.
+
 ## Noise Model-Based Approach
-When domain knowledge about noise behavior is available, you can directly incorporate this knowledge using the ```VarianceModelHeteroskedasticBNN```:
+When domain knowledge about noise behavior is available, you can directly incorporate this knowledge using the ```VarianceModelHeteroskedasticBNN```. The noise model returns the noise **variance**:
 
 ```python
 import neurobayes as nb
 
 # Define a noise model based on domain knowledge
 def noise_model_fn(x, a, b):
-    """Noise that grows exponentially with x"""
+    """Noise variance that grows exponentially with x"""
     return a * jnp.exp(b * x)
 
 # Convert to parameter-based function
@@ -86,8 +90,8 @@ model.fit(X, y, num_warmup=1000, num_samples=1000)
 # Make predictions
 mean, variance = model.predict(X_test)
 
-# Get the inferred noise
-noise_mean, noise_variance = model.predict_noise(X_test)
+# Get the inferred noise standard deviation and its posterior variance
+noise_std, noise_std_var = model.predict_noise(X_test)
 ```
 ## Partial Bayesian Heteroskedastic Models
 For better computational efficiency, you can use a partial Bayesian approach:

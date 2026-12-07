@@ -17,6 +17,9 @@ class HeteroskedasticPartialBNN(HeteroskedasticBNN):
     """
     Heteroskedastic Partially Bayesian Neural Network
 
+    The variance head outputs the noise *variance* (as in deterministic pre-training);
+    the "sig" site and predict_noise() give the noise standard deviation.
+
     Args:
         deterministic_nn:
             Neural network architecture (MLP, ConvNet, or other supported types)
@@ -159,9 +162,10 @@ class HeteroskedasticPartialBNN(HeteroskedasticBNN):
             }
             variance = var_layer.apply(params, shared_output)
 
-        # Register values with numpyro
+        # Register values with numpyro. The variance head is trained as a variance
+        # (DeterministicNN 'heteroskedastic' loss); "sig" is the noise standard deviation.
         mu = numpyro.deterministic("mu", mean)
-        sig = numpyro.deterministic("sig", variance)
+        sig = numpyro.deterministic("sig", jnp.sqrt(variance))
 
         # Score against the observed data points
         numpyro.sample("y", dist.Normal(mu, sig), obs=y)
