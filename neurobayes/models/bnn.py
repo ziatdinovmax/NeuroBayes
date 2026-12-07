@@ -157,6 +157,13 @@ class BNN:
         X, y = put_on_device(device, X, y)
         kernel = NUTS(self.model, init_strategy=init_to_median(num_samples=10))
 
+        # Accept None, a single field name, or a sequence of field names
+        if extra_fields is None:
+            extra_fields = ()
+        elif isinstance(extra_fields, str):
+            extra_fields = (extra_fields,)
+        extra_fields = tuple(extra_fields)
+
         # Multiple chains: single run with split keys
         if num_chains > 1:
             key = jra.split(rng_key if rng_key is not None else jra.PRNGKey(0), num_chains)
@@ -164,12 +171,14 @@ class BNN:
                             num_chains=num_chains, chain_method=chain_method,
                             progress_bar=progress_bar, jit_model_args=False)
             self.mcmc.run(key, X, y, priors_sigma, extra_fields=extra_fields)
-        
+
         else:
             # Single chain with restarts
             best_mcmc = None
             best_prob = -1.0
-            fields = ('accept_prob',) if 'accept_prob' not in extra_fields else extra_fields
+            fields = extra_fields
+            if 'accept_prob' not in fields:
+                fields += ('accept_prob',)
 
             for i in range(max_num_restarts):
                 key = rng_key if i == 0 and rng_key is not None else jra.PRNGKey(i)
