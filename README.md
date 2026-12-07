@@ -233,6 +233,12 @@ cd NeuroBayes
 pip install -e .
 ```
 
+### Optional extras
+Plotting helpers (e.g. `utils.plot_rhats`) need matplotlib, and clustering-based selection of Bayesian weights needs scikit-learn. Install them with:
+```bash
+pip install "neurobayes[plot,clustering]"
+```
+
 ## Citation
 
 If you use NeuroBayes in your research, please cite:

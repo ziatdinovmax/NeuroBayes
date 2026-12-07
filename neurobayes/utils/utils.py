@@ -7,7 +7,6 @@ import jax
 import jax.numpy as jnp
 
 import numpy as np
-import matplotlib.pyplot as plt
 
 import numpyro
 
@@ -326,6 +325,10 @@ def get_rhats(model):
 
 
 def plot_rhats(model):
+    try:
+        import matplotlib.pyplot as plt
+    except ImportError as e:
+        raise ImportError("plot_rhats requires matplotlib (pip install matplotlib)") from e
     rhats = get_rhats(model)
     plt.hist(rhats, bins=20, color='green', alpha=0.6)
     plt.xlabel('r_hat', fontsize=14)
