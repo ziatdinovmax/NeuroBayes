@@ -5,7 +5,7 @@ import numpyro.distributions as dist
 from numpyro.contrib.module import random_flax_module
 import flax
 
-from .bnn_heteroskedastic import HeteroskedasticBNN
+from .bnn_heteroskedastic import HeteroskedasticBNN, noise_scale
 from ..flax_nets import DeterministicNN
 from ..flax_nets import FlaxMLP2Head, FlaxConvNet2Head, MLPLayerModule, ConvLayerModule
 from ..flax_nets import extract_configs
@@ -165,7 +165,7 @@ class HeteroskedasticPartialBNN(HeteroskedasticBNN):
         # Register values with numpyro. The variance head is trained as a variance
         # (DeterministicNN 'heteroskedastic' loss); "sig" is the noise standard deviation.
         mu = numpyro.deterministic("mu", mean)
-        sig = numpyro.deterministic("sig", jnp.sqrt(variance))
+        sig = numpyro.deterministic("sig", noise_scale(variance))
 
         # Score against the observed data points
         numpyro.sample("y", dist.Normal(mu, sig), obs=y)

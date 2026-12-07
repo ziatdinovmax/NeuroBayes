@@ -111,3 +111,26 @@ def test_variance_model_is_a_variance():
     X = jnp.linspace(0, 1, 10)[:, None]
     tr = run_model(model.model, X, jnp.zeros((10, 1)), {"a": 4.0})
     assert jnp.allclose(tr["sig"]["value"], 2.0)
+
+
+def test_zero_variance_gives_finite_scale_and_gradients():
+    from numpyro.infer.util import log_density
+
+    def variance_model(X, params):
+        return params["a"] * jnp.zeros((X.shape[0], 1))     # variance exactly 0
+
+    def variance_model_prior():
+        return {"a": numpyro.sample("a", dist.LogNormal(0.0, 1.0))}
+
+    model = nb.VarianceModelHeteroskedasticBNN(nb.FlaxMLP([4], 1), variance_model, variance_model_prior)
+    X = jnp.linspace(0, 1, 10)[:, None]
+    y = jnp.zeros((10, 1))
+    tr = run_model(model.model, X, y, {"a": 1.0})
+    assert jnp.all(jnp.isfinite(tr["sig"]["value"])) and jnp.all(tr["sig"]["value"] > 0)
+
+    weights = {k: v["value"] for k, v in tr.items() if k.startswith("nn/")}
+
+    def logp(a):
+        return log_density(model.model, (X, y), {}, {**weights, "a": a})[0]
+
+    assert jnp.isfinite(jax.grad(logp)(1.0))

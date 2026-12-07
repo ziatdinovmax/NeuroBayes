@@ -10,6 +10,17 @@ from .bnn import BNN
 from ..utils.utils import put_on_device, flatten_params_dict
 
 
+# Added to the predicted noise variance before taking the square root, so that a
+# variance of exactly 0 (e.g. softplus underflow) gives a finite scale and finite
+# NUTS gradients instead of sig=0 and NaN gradients.
+VARIANCE_EPS = 1e-12
+
+
+def noise_scale(variance: jnp.ndarray) -> jnp.ndarray:
+    """Noise standard deviation from a predicted noise variance."""
+    return jnp.sqrt(variance + VARIANCE_EPS)
+
+
 class HeteroskedasticBNN(BNN):
     """
     Heteroskedastic Bayesian Neural Network for input-dependent observational noise
@@ -61,7 +72,7 @@ class HeteroskedasticBNN(BNN):
         mu, variance = net(X, enable_dropout=False)
         # Register values with numpyro
         mu = numpyro.deterministic("mu", mu)
-        sig = numpyro.deterministic("sig", jnp.sqrt(variance))
+        sig = numpyro.deterministic("sig", noise_scale(variance))
 
         # Score against the observed data points
         numpyro.sample("y", dist.Normal(mu, sig), obs=y)
