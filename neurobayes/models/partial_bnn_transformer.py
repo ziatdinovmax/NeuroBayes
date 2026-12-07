@@ -202,6 +202,11 @@ class PartialBayesianTransformer(BNN):
                     residual = current_input
                     
             else:  # fc layers
+                # FlaxTransformer mean-pools over the sequence after the last block,
+                # before the final dense head (FinalDense1 -> act -> FinalDense2)
+                if not layer_name.startswith('Block') and current_input.ndim == 3:
+                    current_input = jnp.mean(current_input, axis=1)
+
                 layer = MLPLayerModule(
                     features=config['features'],
                     activation=config.get('activation'),
@@ -237,8 +242,7 @@ class PartialBayesianTransformer(BNN):
                 if layer_name.endswith('dense2'):
                     current_input = current_input + residual
 
-        current_input = jnp.mean(current_input, axis=1)
-        
+
         if self.is_regression:
             mu = numpyro.deterministic("mu", current_input)
             sig = numpyro.sample("sig", self.noise_prior)
