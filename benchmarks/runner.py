@@ -25,12 +25,12 @@ os.environ.setdefault("TQDM_DISABLE", "1")
 import numpy as np  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from tasks import TASKS  # noqa: E402
+from tasks import TASKS, TASK_INPUTS  # noqa: E402
 
 HIDDEN = [32, 16, 8]
 
-# name -> dict(kind, kwargs for the constructor, kwargs for fit)
-# pbnn_bayesK: the last K layers, counting the output layer, are Bayesian.
+# name -> dict(kind, network, kwargs for the constructor, kwargs for fit, accepted inputs)
+# pbnn_*bayesK: the last K layers, counting the output layer, are Bayesian.
 # (For MLPs and ConvNets, num_probabilistic_layers=N means N hidden layers plus the output.)
 CONFIGS = {
     "bnn": dict(kind="bnn", hidden=[16, 8], fit=dict(num_warmup=300, num_samples=300)),
@@ -38,7 +38,20 @@ CONFIGS = {
                         fit=dict(num_warmup=300, num_samples=300, sgd_epochs=1000)),
     "pbnn_bayes3": dict(kind="pbnn", hidden=HIDDEN, init=dict(num_probabilistic_layers=2),
                         fit=dict(num_warmup=300, num_samples=300, sgd_epochs=1000)),
+    "pbnn_conv_bayes2": dict(kind="pbnn", net="conv2d", init=dict(num_probabilistic_layers=1),
+                             fit=dict(num_warmup=300, num_samples=300, sgd_epochs=500),
+                             inputs=("image2d",)),
 }
+
+
+def make_net(nb, cfg):
+    if cfg.get("net") == "conv2d":
+        return nb.FlaxConvNet(input_dim=2, conv_layers=[8, 16], fc_layers=[32, 8], target_dim=1)
+    return nb.FlaxMLP(cfg["hidden"], 1)
+
+
+def compatible(task, config):
+    return TASK_INPUTS[task] in CONFIGS[config].get("inputs", ("vector",))
 
 
 def git_sha(path):
@@ -74,7 +87,7 @@ def metrics(mean, var, y_true, y_noisy, mask=None):
 def run_one(nb, jax, task_name, config_name, seed):
     data = TASKS[task_name](seed)
     cfg = CONFIGS[config_name]
-    net = nb.FlaxMLP(cfg["hidden"], 1)
+    net = make_net(nb, cfg)
     model = nb.BNN(net) if cfg["kind"] == "bnn" else nb.PartialBNN(net, **cfg.get("init", {}))
     t = time.time()
     model.fit(data["X_train"], data["y_train"], progress_bar=False,
@@ -109,6 +122,8 @@ def main():
     with open(args.out, "a") as fh:
         for task in args.tasks:
             for config in args.configs:
+                if not compatible(task, config):
+                    continue
                 for seed in args.seeds:
                     rec = dict(task=task, config=config, seed=seed, **meta)
                     try:
