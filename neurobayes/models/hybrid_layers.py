@@ -23,6 +23,8 @@ def partial_bayesian_dense(x, pretrained_kernel, pretrained_bias, prob_neurons,
         # Create array indices for probabilistic weights
         input_idx = jnp.array([i for i, _ in prob_weights])
         output_idx = jnp.array([j for _, j in prob_weights])
+        # One bias per output neuron touched by the selection
+        bias_idx = jnp.asarray(np.unique([j for _, j in prob_weights]))
 
         # Get current values for probabilistic weights
         prob_weight_values = pretrained_kernel[input_idx, output_idx]
@@ -39,11 +41,11 @@ def partial_bayesian_dense(x, pretrained_kernel, pretrained_bias, prob_neurons,
         # Sample new bias values for those outputs
         new_prob_biases = numpyro.sample(
             f"{layer_name}_bias_prob",
-            dist.Normal(pretrained_bias[output_idx], priors_sigma)
+            dist.Normal(pretrained_bias[bias_idx], priors_sigma)
         )
 
         # Update the biases
-        bias = bias.at[output_idx].set(new_prob_biases)
+        bias = bias.at[bias_idx].set(new_prob_biases)
     else:
         # Full Bayesian layer
         kernel = numpyro.sample(
@@ -155,6 +157,8 @@ def partial_bayesian_conv(x: jnp.ndarray,
         # Create array indices for probabilistic weights
         in_c_idx = jnp.array([ic for ic, _ in prob_channels])
         out_c_idx = jnp.array([oc for _, oc in prob_channels])
+        # One bias per output channel touched by the selection
+        bias_idx = jnp.asarray(np.unique([oc for _, oc in prob_channels]))
 
         # For each kernel spatial location, sample the specified channel pairs.
         # Flax conv kernels have shape (*spatial, in_channels, out_channels).
@@ -175,11 +179,11 @@ def partial_bayesian_conv(x: jnp.ndarray,
         # Sample new bias values for outputs
         new_prob_biases = numpyro.sample(
             f"{layer_name}_bias_prob",
-            dist.Normal(pretrained_bias[out_c_idx], priors_sigma)
+            dist.Normal(pretrained_bias[bias_idx], priors_sigma)
         )
 
         # Update the biases
-        bias = bias.at[out_c_idx].set(new_prob_biases)
+        bias = bias.at[bias_idx].set(new_prob_biases)
 
     else:
         # Full Bayesian layer
@@ -245,12 +249,14 @@ def partial_bayesian_attention(x, pretrained_params, prob_neurons, priors_sigma,
                 dist.Normal(prob_vals, priors_sigma)
             )
             kernel = kernel.at[in_idx, head_idx, out_idx].set(new_prob_vals)
-            prob_bias_vals = bias[head_idx, out_idx]
+            # One bias per (head, head_dim) output unit touched by the selection
+            bias_units = np.unique(np.array([(idx[1], idx[2]) for idx in prob_indices]), axis=0)
+            b_head, b_dim = jnp.asarray(bias_units[:, 0]), jnp.asarray(bias_units[:, 1])
             new_prob_bias = numpyro.sample(
                 f"{layer_name}_{sample_name}_bias_prob",
-                dist.Normal(prob_bias_vals, priors_sigma)
+                dist.Normal(bias[b_head, b_dim], priors_sigma)
             )
-            bias = bias.at[head_idx, out_idx].set(new_prob_bias)
+            bias = bias.at[b_head, b_dim].set(new_prob_bias)
 
         return jnp.tensordot(x, kernel, axes=([2], [0])) + bias
 
@@ -323,12 +329,13 @@ def partial_bayesian_attention(x, pretrained_params, prob_neurons, priors_sigma,
         )
         out_kernel_reshaped = out_kernel_reshaped.at[in_idx, out_idx].set(new_prob_vals)
 
-        prob_bias_vals = out_bias[out_idx]
+        # One bias per output feature touched by the selection
+        bias_idx = jnp.asarray(np.unique([idx[1] for idx in out_prob_indices]))
         new_prob_bias = numpyro.sample(
             f"{layer_name}_out_bias_prob",
-            dist.Normal(prob_bias_vals, priors_sigma)
+            dist.Normal(out_bias[bias_idx], priors_sigma)
         )
-        out_bias = out_bias.at[out_idx].set(new_prob_bias)
+        out_bias = out_bias.at[bias_idx].set(new_prob_bias)
 
     # Apply the output projection
     out = jnp.matmul(attn_output_reshaped, out_kernel_reshaped) + out_bias

@@ -1,3 +1,4 @@
+import warnings
 from typing import Dict, Optional, Type, Tuple, List
 import jax.numpy as jnp
 from jax.nn import softmax
@@ -10,7 +11,8 @@ from .bnn import BNN
 from .hybrid_layers import partial_bayesian_dense, partial_bayesian_embed, partial_bayesian_attention
 from ..flax_nets import FlaxTransformer, DeterministicNN
 from ..flax_nets import MLPLayerModule, TransformerAttentionModule, EmbedModule, LayerNormModule
-from ..flax_nets import extract_configs, select_bayesian_components
+from ..flax_nets import extract_configs
+from ..flax_nets.parameter_selection import select_from_config, assign_probabilistic_neurons
 from ..utils import flatten_transformer_params_dict
 
 
@@ -83,16 +85,8 @@ class PartialBayesianTransformer(BNN):
             transformer, probabilistic_layer_names, num_probabilistic_layers)
         
         # For each layer, if a subset of neurons is specified, add that to the config.
-        if probabilistic_neurons is not None:
-            for config in self.layer_configs:
-                layer_name = config['layer_name']
-                if layer_name in probabilistic_neurons:
-                    config['probabilistic_neurons'] = probabilistic_neurons[layer_name]
-                else:
-                    config['probabilistic_neurons'] = None
-        else:
-            for config in self.layer_configs:
-                config['probabilistic_neurons'] = None
+        # Layers with a neuron-level selection are made probabilistic
+        assign_probabilistic_neurons(self.layer_configs, probabilistic_neurons)
     
     def model(self, X, y=None, priors_sigma=1.0, **kwargs):
         net = self.deterministic_nn
@@ -294,10 +288,14 @@ class PartialBayesianTransformer(BNN):
                 Defaults to ().
             select_neurons_config (Optional[Dict], optional): Configuration for selecting 
                 probabilistic neurons after deterministic training. Should contain:
-                - method: str - Selection method ('variance', 'gradient', etc.)
-                - layer_names: List[str] - Names of layers to make partially Bayesian
-                - num_pairs_per_layer: int - Number of weight pairs to select per layer
-                - Additional method-specific parameters
+                - method: str - 'magnitude', 'gradient', 'variance', 'clustering' or 'random'
+                - layer_names: List[str] - Layers to make partially Bayesian (they are made
+                    probabilistic even if not listed in probabilistic_layer_names)
+                - num_pairs_per_layer: int - Number of weights (dense), channel pairs (conv) or
+                    total attention weights to select per layer; or instead
+                - num_params_per_layer: int - Budget counted in kernel weights for every layer type
+                - rng_key (optional) - Seed for 'random'/'clustering'; defaults to the fit's rng_key
+                - Additional method-specific parameters (threshold, n_clusters)
             **max_num_restarts (int, optional): Maximum number of fitting attempts for single chain. 
                 Ignored if num_chains > 1. Defaults to 1.
             **min_accept_prob (float, optional): Minimum acceptance probability threshold. 
@@ -339,26 +337,18 @@ class PartialBayesianTransformer(BNN):
 
             # If neuron selection config is provided, select probabilistic neurons
             if select_neurons_config is not None:
-                print(f"Selecting probabilistic neurons using {select_neurons_config['method']} method...")
-                prob_neurons = select_bayesian_components(
-                    det_nn,  # Pass the just trained deterministic model
-                    layer_names=select_neurons_config['layer_names'],
-                    method=select_neurons_config['method'],
-                    num_pairs_per_layer=select_neurons_config['num_pairs_per_layer'],
-                    **{k: v for k, v in select_neurons_config.items() 
-                       if k not in ['method', 'layer_names', 'num_pairs_per_layer']}
-                )
-                
-                # Update layer configs with newly selected neurons
-                for config in self.layer_configs:
-                    layer_name = config['layer_name']
-                    if layer_name in prob_neurons:
-                        config['probabilistic_neurons'] = prob_neurons[layer_name]
-                    else:
-                        config['probabilistic_neurons'] = None
+                print(f"Selecting probabilistic neurons using {select_neurons_config.get('method')} method...")
+                prob_neurons = select_from_config(det_nn, select_neurons_config, rng_key)
+                assign_probabilistic_neurons(self.layer_configs, prob_neurons)
 
             print("Training partially Bayesian transformer")
             
+        elif select_neurons_config is not None:
+            warnings.warn(
+                "select_neurons_config is ignored because deterministic_weights were provided. "
+                "Run select_bayesian_components on the trained DeterministicNN and pass the "
+                "result as probabilistic_neurons instead.", stacklevel=2)
+
         super().fit(
             X, y, num_warmup, num_samples, num_chains, chain_method,
             priors_sigma, progress_bar, device, rng_key, extra_fields, **kwargs

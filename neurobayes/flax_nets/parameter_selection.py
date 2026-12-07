@@ -1,21 +1,29 @@
-import jax.numpy as jnp
+"""
+Selection of individual weights (dense/embedding), channel pairs (conv) or
+weight triplets (attention) to be treated as Bayesian in partially Bayesian NNs.
+
+All selections:
+  - never contain the same element twice,
+  - contain exactly the requested number of elements (unless a magnitude
+    ``threshold`` admits fewer),
+  - are reproducible for a given ``rng_key``,
+  - raise an error instead of silently skipping a layer.
+"""
+import warnings
 from enum import Enum
-from typing import Dict, List, Tuple, Optional, Union
+from typing import Dict, List, Tuple, Optional, Union, Sequence
+
+import jax
+import jax.numpy as jnp
 import numpy as np
 
 from .transformer import FlaxTransformer
 from ..utils import flatten_params_dict, flatten_transformer_params_dict
 
 
-def _kmeans(n_clusters: int):
-    """KMeans estimator; scikit-learn is only required for clustering-based selection."""
-    try:
-        from sklearn.cluster import KMeans
-    except ImportError as e:
-        raise ImportError(
-            "The 'clustering' selection method requires scikit-learn "
-            "(pip install scikit-learn)") from e
-    return KMeans(n_clusters=n_clusters)
+ATTENTION_COMPONENTS = ('query', 'key', 'value', 'out')
+
+RngLike = Union[None, int, np.random.Generator, jnp.ndarray]
 
 
 class SelectionMethod(Enum):
@@ -23,6 +31,149 @@ class SelectionMethod(Enum):
     GRADIENT = "gradient"
     CLUSTERING = "clustering"
     VARIANCE = "variance"
+    RANDOM = "random"
+
+
+# ----------------------------------------------------------------------------
+# Helpers
+# ----------------------------------------------------------------------------
+
+def _as_method(method: Union[str, SelectionMethod]) -> SelectionMethod:
+    return SelectionMethod(method.lower()) if isinstance(method, str) else method
+
+
+def _make_rng(rng_key: RngLike = None) -> np.random.Generator:
+    """Create a NumPy generator from None (fixed seed 0), an int seed, a NumPy
+    generator, or a JAX PRNG key."""
+    if rng_key is None:
+        return np.random.default_rng(0)
+    if isinstance(rng_key, np.random.Generator):
+        return rng_key
+    if isinstance(rng_key, (int, np.integer)):
+        return np.random.default_rng(int(rng_key))
+    if jnp.issubdtype(rng_key.dtype, jax.dtypes.prng_key):
+        rng_key = jax.random.key_data(rng_key)
+    return np.random.default_rng(np.asarray(rng_key, dtype=np.uint32).ravel().tolist())
+
+
+def _kmeans_labels(features: np.ndarray, n_clusters: int, rng: np.random.Generator) -> np.ndarray:
+    """Cluster rows of ``features``; scikit-learn is only needed for this method."""
+    try:
+        from sklearn.cluster import KMeans
+    except ImportError as e:
+        raise ImportError(
+            "The 'clustering' selection method requires scikit-learn "
+            "(pip install scikit-learn)") from e
+    n_clusters = max(1, min(n_clusters, features.shape[0]))
+    kmeans = KMeans(n_clusters=n_clusters, n_init=10,
+                    random_state=int(rng.integers(2**31 - 1)))
+    return kmeans.fit_predict(np.asarray(features))
+
+
+def _check_count(k: int, shape: Sequence[int], what: str = "elements") -> None:
+    total = int(np.prod(shape))
+    if k < 1:
+        raise ValueError(f"Number of {what} to select must be >= 1, got {k}")
+    if k > total:
+        raise ValueError(f"Cannot select {k} {what} from a layer with only {total}")
+
+
+def _unravel(flat_indices: np.ndarray, shape: Sequence[int]) -> List[Tuple[int, ...]]:
+    coords = np.unravel_index(np.asarray(flat_indices, dtype=np.int64), tuple(shape))
+    return [tuple(int(c[i]) for c in coords) for i in range(len(flat_indices))]
+
+
+def _top_k(scores, k: int, threshold: Optional[float] = None) -> List[Tuple[int, ...]]:
+    """Indices of the k largest scores (all scores above `threshold`, capped at k)."""
+    scores = np.asarray(scores)
+    _check_count(k, scores.shape)
+    flat = scores.ravel()
+    order = np.argsort(-flat, kind="stable")[:k]
+    if threshold is not None:
+        order = order[flat[order] > threshold]
+    return _unravel(order, scores.shape)
+
+
+def _random_k(shape: Sequence[int], k: int, rng: np.random.Generator) -> List[Tuple[int, ...]]:
+    _check_count(k, shape)
+    flat = rng.choice(int(np.prod(shape)), size=k, replace=False)
+    return _unravel(flat, shape)
+
+
+def _split_evenly(total: int, capacities: Sequence[int]) -> List[int]:
+    """Split `total` as evenly as possible across bins without exceeding capacities."""
+    alloc = [0] * len(capacities)
+    remaining = total
+    while remaining > 0:
+        open_bins = [i for i, c in enumerate(capacities) if alloc[i] < c]
+        if not open_bins:
+            break
+        for i in open_bins:
+            if remaining == 0:
+                break
+            alloc[i] += 1
+            remaining -= 1
+    return alloc
+
+
+def _sample(candidates: np.ndarray, n: int, rng: np.random.Generator,
+            weights: Optional[np.ndarray] = None) -> np.ndarray:
+    """Sample n distinct candidates, optionally with probability proportional to weights."""
+    n = min(n, len(candidates))
+    if n == 0:
+        return candidates[:0]
+    p = None
+    if weights is not None:
+        w = np.clip(np.asarray(weights, dtype=float), 0, None)
+        if w.sum() > 0:
+            # keep zero-weight elements selectable as a last resort
+            w = w + w.sum() * 1e-12 / len(w)
+            p = w / w.sum()
+    return rng.choice(candidates, size=n, replace=False, p=p)
+
+
+def _cluster_stratified(shape: Sequence[int],
+                        strata: Sequence[Tuple[int, np.ndarray]],
+                        k: int,
+                        rng: np.random.Generator,
+                        axis0_weights: Optional[np.ndarray] = None
+                        ) -> List[Tuple[int, ...]]:
+    """
+    Select exactly k distinct elements of an array of the given shape.
+
+    Each stratum is (axis, labels), where labels assigns a cluster to every index
+    along that axis. The budget is split evenly between strata and then between
+    clusters, and elements are drawn uniformly (or proportionally to
+    ``axis0_weights``) from the slice of the array belonging to each cluster.
+    Any shortfall (small clusters) is topped up at random.
+    """
+    _check_count(k, shape)
+    total = int(np.prod(shape))
+    coords = np.unravel_index(np.arange(total), tuple(shape))
+    elem_weights = None if axis0_weights is None else np.asarray(axis0_weights)[coords[0]]
+    taken = np.zeros(total, dtype=bool)
+
+    for (axis, labels), budget in zip(strata, _split_evenly(k, [k] * len(strata))):
+        labels = np.asarray(labels)
+        clusters = [np.flatnonzero(labels == c) for c in np.unique(labels)]
+        members = [np.flatnonzero(np.isin(coords[axis], idx)) for idx in clusters]
+        alloc = _split_evenly(budget, [len(m) for m in members])
+        for m, n in zip(members, alloc):
+            cand = m[~taken[m]]
+            pick = _sample(cand, n, rng, None if elem_weights is None else elem_weights[cand])
+            taken[pick] = True
+
+    shortfall = k - int(taken.sum())
+    if shortfall > 0:
+        cand = np.flatnonzero(~taken)
+        taken[_sample(cand, shortfall, rng, None if elem_weights is None else elem_weights[cand])] = True
+
+    return _unravel(np.flatnonzero(taken), shape)
+
+
+# ----------------------------------------------------------------------------
+# Dense and embedding layers: weights of shape (in, out) / (num_embeddings, features)
+# ----------------------------------------------------------------------------
 
 def select_bayesian_weights(
     weights: jnp.ndarray,
@@ -34,353 +185,104 @@ def select_bayesian_weights(
     threshold: Optional[float] = None,
     n_clusters: int = 10,
     token_frequencies: Optional[jnp.ndarray] = None,
+    rng_key: RngLike = None,
 ) -> List[Tuple[int, int]]:
     """
-    Select neuron pairs (weights) for Bayesian treatment from either embedding or dense layers.
+    Select `num_pairs` distinct (row, column) weights of a dense kernel or
+    embedding matrix for Bayesian treatment.
     """
-    if isinstance(method, str):
-        method = SelectionMethod(method.lower())
-    
+    method = _as_method(method)
+    rng = _make_rng(rng_key)
+    weights = np.asarray(weights)
+
     if method == SelectionMethod.MAGNITUDE:
-        return _select_by_magnitude(weights, num_pairs, threshold)
-    elif method == SelectionMethod.GRADIENT:
+        return _top_k(np.abs(weights), num_pairs, threshold)
+    if method == SelectionMethod.GRADIENT:
         if grads is None:
             raise ValueError("grads must be provided for gradient-based selection")
-        return _select_by_gradient_direct(grads, num_pairs)
-    elif method == SelectionMethod.VARIANCE:
+        return _top_k(np.abs(np.asarray(grads)), num_pairs)
+    if method == SelectionMethod.VARIANCE:
         if param_history is None:
             raise ValueError("param_history must be provided for variance-based selection")
-        return _select_by_variance(param_history, num_pairs)
-    elif method == SelectionMethod.CLUSTERING:
-        return _select_by_clustering(
-            weights, 
-            n_clusters, 
-            num_pairs_per_cluster=num_pairs // n_clusters,
-            layer_type=layer_type,
-            token_frequencies=token_frequencies if layer_type == 'embedding' else None
-        )
-    else:
-        raise ValueError(f"Unknown method: {method}")
+        return _top_k(np.var(np.asarray(param_history), axis=0), num_pairs)
+    if method == SelectionMethod.RANDOM:
+        return _random_k(weights.shape, num_pairs, rng)
+    if method == SelectionMethod.CLUSTERING:
+        strata = [(0, _kmeans_labels(weights, n_clusters, rng))]
+        if layer_type != 'embedding':
+            strata.append((1, _kmeans_labels(weights.T, n_clusters, rng)))
+        freqs = token_frequencies if layer_type == 'embedding' else None
+        return _cluster_stratified(weights.shape, strata, num_pairs, rng, axis0_weights=freqs)
+    raise ValueError(f"Unknown method: {method}")
 
-def _select_by_magnitude(
-    weights: jnp.ndarray,
-    num_pairs: int,
-    threshold: Optional[float] = None
-) -> List[Tuple[int, int]]:
-    """Select pairs based on weight magnitude."""
-    magnitudes = jnp.abs(weights)
-    
-    if threshold is not None:
-        indices = jnp.where(magnitudes > threshold)
-        pairs = list(zip(indices[0].tolist(), indices[1].tolist()))
-        if len(pairs) > num_pairs:
-            magnitudes_flat = magnitudes.ravel()
-            selected_indices = np.argsort(magnitudes_flat)[-num_pairs:]
-            rows, cols = np.unravel_index(selected_indices, weights.shape)
-            pairs = list(zip(rows.tolist(), cols.tolist()))
-    else:
-        magnitudes_flat = magnitudes.ravel()
-        selected_indices = np.argsort(magnitudes_flat)[-num_pairs:]
-        rows, cols = np.unravel_index(selected_indices, weights.shape)
-        pairs = list(zip(rows.tolist(), cols.tolist()))
-    
-    return pairs
 
-def _select_by_variance(
-    weight_history: jnp.ndarray,
-    num_pairs: int
-) -> List[Tuple[int, int]]:
-    """Select pairs based on weight variance across training iterations."""
-    # Compute variance across the history dimension
-    variances = jnp.var(weight_history, axis=0)
-    
-    # Select top-k by variance magnitude
-    var_flat = variances.ravel()
-    selected_indices = np.argsort(var_flat)[-num_pairs:]
-    rows, cols = np.unravel_index(selected_indices, variances.shape)
-    pairs = list(zip(rows.tolist(), cols.tolist()))
-    
-    return pairs
-
-def _select_by_gradient_direct(
-    grads: jnp.ndarray,
-    num_pairs: int
-) -> List[Tuple[int, int]]:
-    """Select pairs based on gradient magnitude using pre-computed gradients."""
-    grad_magnitudes = jnp.abs(grads)
-    
-    # Select top-k by gradient magnitude
-    grad_flat = grad_magnitudes.ravel()
-    selected_indices = np.argsort(grad_flat)[-num_pairs:]
-    rows, cols = np.unravel_index(selected_indices, grads.shape)
-    pairs = list(zip(rows.tolist(), cols.tolist()))
-    
-    return pairs
-
-def _select_by_clustering(
-    weights: jnp.ndarray,
-    n_clusters: int,
-    num_pairs_per_cluster: int,
-    layer_type: str,
-    token_frequencies: Optional[jnp.ndarray] = None
-) -> List[Tuple[int, int]]:
-    """Select pairs using clustering approach."""
-    weights_np = np.array(weights)
-    
-    if layer_type == 'embedding':
-        kmeans = _kmeans(n_clusters)
-        clusters = kmeans.fit_predict(weights_np)
-        
-        pairs = []
-        for cluster_idx in range(n_clusters):
-            mask = clusters == cluster_idx
-            cluster_emb_indices = np.where(mask)[0]
-            
-            if token_frequencies is not None and len(cluster_emb_indices) > 0:
-                cluster_frequencies = token_frequencies[cluster_emb_indices]
-                cluster_probs = cluster_frequencies / cluster_frequencies.sum()
-                selected_embs = np.random.choice(
-                    cluster_emb_indices,
-                    size=min(num_pairs_per_cluster, len(cluster_emb_indices)),
-                    p=cluster_probs
-                )
-            else:
-                selected_embs = np.random.choice(
-                    cluster_emb_indices,
-                    size=min(num_pairs_per_cluster, len(cluster_emb_indices))
-                )
-            
-            selected_feats = np.random.randint(
-                0, weights.shape[1],
-                size=len(selected_embs)
-            )
-            
-            pairs.extend(zip(selected_embs.tolist(), selected_feats.tolist()))
-    else:
-        kmeans_in = _kmeans(n_clusters)
-        clusters_in = kmeans_in.fit_predict(weights_np)
-        
-        pairs = []
-        pairs_per_input_cluster = num_pairs_per_cluster // 2
-        
-        for cluster_idx in range(n_clusters):
-            mask = clusters_in == cluster_idx
-            cluster_indices = np.where(mask)[0]
-            
-            if len(cluster_indices) > 0:
-                selected_inputs = np.random.choice(
-                    cluster_indices,
-                    size=min(pairs_per_input_cluster, len(cluster_indices))
-                )
-                selected_outputs = np.random.randint(
-                    0, weights.shape[1],
-                    size=len(selected_inputs)
-                )
-                
-                pairs.extend(zip(selected_inputs.tolist(), selected_outputs.tolist()))
-        
-        kmeans_out = _kmeans(n_clusters)
-        clusters_out = kmeans_out.fit_predict(weights_np.T)
-        
-        pairs_per_output_cluster = num_pairs_per_cluster - pairs_per_input_cluster
-        for cluster_idx in range(n_clusters):
-            mask = clusters_out == cluster_idx
-            cluster_indices = np.where(mask)[0]
-            
-            if len(cluster_indices) > 0:
-                selected_outputs = np.random.choice(
-                    cluster_indices,
-                    size=min(pairs_per_output_cluster, len(cluster_indices))
-                )
-                selected_inputs = np.random.randint(
-                    0, weights.shape[0],
-                    size=len(selected_outputs)
-                )
-                
-                pairs.extend(zip(selected_inputs.tolist(), selected_outputs.tolist()))
-    
-    return pairs
-
+# ----------------------------------------------------------------------------
+# Convolutional layers: kernels of shape (*spatial, in_channels, out_channels)
+# ----------------------------------------------------------------------------
 
 def select_bayesian_weights_conv(
     weights: jnp.ndarray,
     method: Union[str, SelectionMethod],
-    layer_type: str,  # Added for consistency
+    layer_type: str,
     num_pairs: int = 100,
     grads: Optional[jnp.ndarray] = None,
     param_history: Optional[jnp.ndarray] = None,
     threshold: Optional[float] = None,
     n_clusters: int = 10,
-    token_frequencies: Optional[jnp.ndarray] = None,  # Added for consistency
+    token_frequencies: Optional[jnp.ndarray] = None,
+    rng_key: RngLike = None,
 ) -> List[Tuple[int, int]]:
     """
-    Select input-output channel pairs for Bayesian treatment from convolutional layers.
-    
-    Args:
-        weights: Array of shape:
-            - 3D (kernel_size, in_channels, out_channels) for 1D convolution
-            - 4D (height, width, in_channels, out_channels) for 2D convolution
-        method: Selection method (magnitude, gradient, clustering, variance)
-        layer_type: Type of layer ('conv1d' or 'conv2d')
-        num_pairs: Number of channel pairs to select
-        grads: Optional gradients for gradient-based selection
-        param_history: Optional parameter history for variance-based selection
-        threshold: Optional magnitude threshold
-        n_clusters: Number of clusters for clustering-based selection
-        token_frequencies: Not used for conv layers, added for API consistency
+    Select `num_pairs` distinct (in_channel, out_channel) pairs of a 1D/2D/3D
+    convolution kernel. Every selected pair makes all prod(kernel_size)
+    weights connecting those two channels Bayesian.
     """
-    if isinstance(method, str):
-        method = SelectionMethod(method.lower())
-    
-    is_1d = layer_type == 'conv1d'
-    spatial_axes = (0,) if is_1d else (0, 1)
-    
+    method = _as_method(method)
+    rng = _make_rng(rng_key)
+    weights = np.asarray(weights)
+    spatial_axes = tuple(range(weights.ndim - 2))
+    in_c, out_c = weights.shape[-2:]
+
     if method == SelectionMethod.MAGNITUDE:
-        channel_magnitudes = jnp.mean(jnp.abs(weights), axis=spatial_axes)
-        return _select_by_magnitude_conv(channel_magnitudes, num_pairs, threshold)
-    
-    elif method == SelectionMethod.GRADIENT:
+        return _top_k(np.mean(np.abs(weights), axis=spatial_axes), num_pairs, threshold)
+    if method == SelectionMethod.GRADIENT:
         if grads is None:
             raise ValueError("grads must be provided for gradient-based selection")
-        channel_grads = jnp.mean(jnp.abs(grads), axis=spatial_axes)
-        return _select_by_gradient_conv(channel_grads, num_pairs)
-    
-    elif method == SelectionMethod.VARIANCE:
+        return _top_k(np.mean(np.abs(np.asarray(grads)), axis=spatial_axes), num_pairs)
+    if method == SelectionMethod.VARIANCE:
         if param_history is None:
             raise ValueError("param_history must be provided for variance-based selection")
-        channel_variances = jnp.mean(jnp.var(param_history, axis=0), axis=spatial_axes)
-        return _select_by_variance_conv(channel_variances, num_pairs)
-    
-    elif method == SelectionMethod.CLUSTERING:
-        if is_1d:
-            kernel_size, in_c, out_c = weights.shape
-            weights_in = weights.transpose(1, 0, 2).reshape(in_c, -1)
-            weights_out = weights.transpose(2, 0, 1).reshape(out_c, -1)
-        else:
-            h, w, in_c, out_c = weights.shape
-            weights_in = weights.transpose(2, 0, 1, 3).reshape(in_c, -1)
-            weights_out = weights.transpose(3, 0, 1, 2).reshape(out_c, -1)
-        
-        return _select_by_clustering_conv(
-            weights_in=weights_in,
-            weights_out=weights_out,
-            n_clusters=n_clusters,
-            num_pairs_per_cluster=num_pairs // n_clusters,
-            layer_type=layer_type  # Pass through layer_type
-        )
-    else:
-        raise ValueError(f"Unknown method: {method}")
+        return _top_k(np.mean(np.var(np.asarray(param_history), axis=0), axis=spatial_axes), num_pairs)
+    if method == SelectionMethod.RANDOM:
+        return _random_k((in_c, out_c), num_pairs, rng)
+    if method == SelectionMethod.CLUSTERING:
+        weights_in = np.moveaxis(weights, -2, 0).reshape(in_c, -1)
+        weights_out = np.moveaxis(weights, -1, 0).reshape(out_c, -1)
+        strata = [(0, _kmeans_labels(weights_in, n_clusters, rng)),
+                  (1, _kmeans_labels(weights_out, n_clusters, rng))]
+        return _cluster_stratified((in_c, out_c), strata, num_pairs, rng)
+    raise ValueError(f"Unknown method: {method}")
 
-def _select_by_clustering_conv(
-    weights_in: jnp.ndarray,
-    weights_out: jnp.ndarray,
-    n_clusters: int,
-    num_pairs_per_cluster: int,
-    layer_type: str  # Added for consistency with dense/embedding
-) -> List[Tuple[int, int]]:
-    """
-    Select channel pairs using clustering approach.
-    
-    Args:
-        weights_in: Reshaped weights (in_channels, -1)
-        weights_out: Reshaped weights (out_channels, -1)
-        n_clusters: Number of clusters
-        num_pairs_per_cluster: Number of pairs to select per cluster
-        layer_type: Type of convolution layer ('conv1d' or 'conv2d')
-    """
-    # Cluster input channels
-    kmeans_in = _kmeans(n_clusters)
-    clusters_in = kmeans_in.fit_predict(weights_in)
-    
-    # Cluster output channels
-    kmeans_out = _kmeans(n_clusters)
-    clusters_out = kmeans_out.fit_predict(weights_out)
-    
-    pairs = []
-    pairs_per_input_cluster = num_pairs_per_cluster // 2
-    
-    # Select from input channel clusters
-    in_channels = weights_in.shape[0]
-    out_channels = weights_out.shape[0]
-    
-    for cluster_idx in range(n_clusters):
-        # Input channel selection
-        in_mask = clusters_in == cluster_idx
-        in_indices = np.where(in_mask)[0]
-        
-        if len(in_indices) > 0:
-            selected_inputs = np.random.choice(
-                in_indices,
-                size=min(pairs_per_input_cluster, len(in_indices))
-            )
-            selected_outputs = np.random.randint(
-                0, out_channels,
-                size=len(selected_inputs)
-            )
-            pairs.extend(zip(selected_inputs.tolist(), selected_outputs.tolist()))
-        
-        # Output channel selection
-        out_mask = clusters_out == cluster_idx
-        out_indices = np.where(out_mask)[0]
-        
-        if len(out_indices) > 0:
-            selected_outputs = np.random.choice(
-                out_indices,
-                size=min(pairs_per_input_cluster, len(out_indices))
-            )
-            selected_inputs = np.random.randint(
-                0, in_channels,
-                size=len(selected_outputs)
-            )
-            pairs.extend(zip(selected_inputs.tolist(), selected_outputs.tolist()))
-    
-    return pairs
 
-def _select_by_magnitude_conv(
-    channel_magnitudes: jnp.ndarray,
-    num_pairs: int,
-    threshold: Optional[float] = None
-) -> List[Tuple[int, int]]:
-    """Select channel pairs based on aggregated magnitude."""
-    if threshold is not None:
-        indices = jnp.where(channel_magnitudes > threshold)
-        channel_pairs = list(zip(indices[0].tolist(), indices[1].tolist()))
-        if len(channel_pairs) > num_pairs:
-            magnitudes_flat = channel_magnitudes.ravel()
-            selected_indices = np.argsort(magnitudes_flat)[-num_pairs:]
-            in_channels, out_channels = np.unravel_index(selected_indices, channel_magnitudes.shape)
-            channel_pairs = list(zip(in_channels.tolist(), out_channels.tolist()))
-    else:
-        magnitudes_flat = channel_magnitudes.ravel()
-        selected_indices = np.argsort(magnitudes_flat)[-num_pairs:]
-        in_channels, out_channels = np.unravel_index(selected_indices, channel_magnitudes.shape)
-        channel_pairs = list(zip(in_channels.tolist(), out_channels.tolist()))
-    
-    return channel_pairs
+# ----------------------------------------------------------------------------
+# Attention layers: 3D kernels per component (query/key/value/out)
+# ----------------------------------------------------------------------------
 
-def _select_by_variance_conv(
-    channel_variances: jnp.ndarray,
-    num_pairs: int
-) -> List[Tuple[int, int]]:
-    """Select channel pairs based on aggregated variance."""
-    var_flat = channel_variances.ravel()
-    selected_indices = np.argsort(var_flat)[-num_pairs:]
-    in_channels, out_channels = np.unravel_index(selected_indices, channel_variances.shape)
-    channel_pairs = list(zip(in_channels.tolist(), out_channels.tolist()))
-    
-    return channel_pairs
-
-def _select_by_gradient_conv(
-    channel_grads: jnp.ndarray,
-    num_pairs: int
-) -> List[Tuple[int, int]]:
-    """Select channel pairs based on aggregated gradient magnitude."""
-    grad_flat = channel_grads.ravel()
-    selected_indices = np.argsort(grad_flat)[-num_pairs:]
-    in_channels, out_channels = np.unravel_index(selected_indices, channel_grads.shape)
-    channel_pairs = list(zip(in_channels.tolist(), out_channels.tolist()))
-    
-    return channel_pairs
+def _select_attention_component(weights, method, k, rng, grads=None, history=None,
+                                threshold=None, n_clusters=10):
+    weights = np.asarray(weights)
+    if method == SelectionMethod.MAGNITUDE:
+        return _top_k(np.abs(weights), k, threshold)
+    if method == SelectionMethod.GRADIENT:
+        return _top_k(np.abs(np.asarray(grads)), k)
+    if method == SelectionMethod.VARIANCE:
+        return _top_k(np.var(np.asarray(history), axis=0), k)
+    if method == SelectionMethod.RANDOM:
+        return _random_k(weights.shape, k, rng)
+    if method == SelectionMethod.CLUSTERING:
+        labels = _kmeans_labels(weights.reshape(weights.shape[0], -1), n_clusters, rng)
+        return _cluster_stratified(weights.shape, [(0, labels)], k, rng)
+    raise ValueError(f"Unknown method: {method}")
 
 
 def select_bayesian_attention_weights(
@@ -391,303 +293,228 @@ def select_bayesian_attention_weights(
     param_history: Optional[Dict[str, Dict[str, jnp.ndarray]]] = None,
     threshold: Optional[float] = None,
     n_clusters: int = 10,
+    rng_key: RngLike = None,
 ) -> Dict[str, List[Tuple[int, int, int]]]:
     """
-    Select weights for Bayesian treatment in attention layers.
+    Select `num_pairs` weights in total from an attention layer, split as evenly
+    as possible across its query/key/value/out kernels. Triplets index each
+    kernel in its own axis order: (in, head, head_dim) for query/key/value and
+    (head, head_dim, features) for out.
     """
-    if isinstance(method, str):
-        method = SelectionMethod(method.lower())
-    
-    result = {}
-    components = [k for k in weights.keys() if k in ['query', 'key', 'value', 'out']]
-    
+    method = _as_method(method)
+    rng = _make_rng(rng_key)
+    components = [c for c in ATTENTION_COMPONENTS if c in weights and 'kernel' in weights[c]]
     if not components:
         raise ValueError(f"No valid attention components found in weights: {list(weights.keys())}")
-    
-    # Use the full num_pairs for EACH component
-    pairs_per_component = num_pairs
-    
-    for component in components:
-        if 'kernel' not in weights[component]:
+
+    for c in components:
+        if method == SelectionMethod.GRADIENT and (grads is None or 'kernel' not in grads.get(c, {})):
+            raise ValueError(f"Missing gradients for attention component '{c}'")
+        if method == SelectionMethod.VARIANCE and (
+                param_history is None or 'kernel' not in param_history.get(c, {})):
+            raise ValueError(f"Missing parameter history for attention component '{c}'")
+
+    sizes = [int(np.prod(weights[c]['kernel'].shape)) for c in components]
+    _check_count(num_pairs, (sum(sizes),))
+    result = {}
+    for c, k in zip(components, _split_evenly(num_pairs, sizes)):
+        if k == 0:
             continue
-            
-        component_weights = weights[component]['kernel']
-        
-        if method == SelectionMethod.MAGNITUDE:
-            result[component] = _select_attention_by_magnitude(
-                component_weights, pairs_per_component, threshold)
-        elif method == SelectionMethod.GRADIENT:
-            if grads is None or component not in grads or 'kernel' not in grads[component]:
-                continue
-            component_grads = grads[component]['kernel']
-            result[component] = _select_attention_by_gradient(
-                component_grads, pairs_per_component)
-        elif method == SelectionMethod.VARIANCE:
-            if param_history is None or component not in param_history or 'kernel' not in param_history[component]:
-                continue
-            component_history = param_history[component]['kernel']
-            result[component] = _select_attention_by_variance(
-                component_history, pairs_per_component)
-        elif method == SelectionMethod.CLUSTERING:
-            result[component] = _select_attention_by_clustering(
-                component_weights, n_clusters, 
-                max(1, pairs_per_component // n_clusters))
-    
+        result[c] = _select_attention_component(
+            weights[c]['kernel'], method, k, rng,
+            grads=None if grads is None else grads[c]['kernel'],
+            history=None if param_history is None else param_history[c]['kernel'],
+            threshold=threshold, n_clusters=n_clusters)
     return result
-    
 
-def _select_attention_by_magnitude(
-    weights: jnp.ndarray,
-    num_pairs: int,
-    threshold: Optional[float] = None
-) -> List[Tuple[int, int, int]]:
-    """Select triplets based on weight magnitude for 3D attention weights."""
-    magnitudes = jnp.abs(weights)
-    
-    if threshold is not None:
-        indices = jnp.where(magnitudes > threshold)
-        triplets = list(zip(indices[0].tolist(), indices[1].tolist(), indices[2].tolist()))
-        if len(triplets) > num_pairs:
-            magnitudes_flat = magnitudes.ravel()
-            selected_indices = np.argsort(magnitudes_flat)[-num_pairs:]
-            rows, heads, feats = np.unravel_index(selected_indices, weights.shape)
-            triplets = list(zip(rows.tolist(), heads.tolist(), feats.tolist()))
-    else:
-        magnitudes_flat = magnitudes.ravel()
-        selected_indices = np.argsort(magnitudes_flat)[-num_pairs:]
-        rows, heads, feats = np.unravel_index(selected_indices, weights.shape)
-        triplets = list(zip(rows.tolist(), heads.tolist(), feats.tolist()))
-    
-    return triplets
 
-def _select_attention_by_variance(
-    weight_history: jnp.ndarray,
-    num_pairs: int
-) -> List[Tuple[int, int, int]]:
-    """Select triplets based on weight variance for 3D attention weights."""
-    # Compute variance across the history dimension
-    variances = jnp.var(weight_history, axis=0)
-    
-    # Select top-k by variance magnitude
-    var_flat = variances.ravel()
-    selected_indices = np.argsort(var_flat)[-num_pairs:]
-    rows, heads, feats = np.unravel_index(selected_indices, variances.shape)
-    triplets = list(zip(rows.tolist(), heads.tolist(), feats.tolist()))
-    
-    return triplets
+# ----------------------------------------------------------------------------
+# Model-level entry point
+# ----------------------------------------------------------------------------
 
-def _select_attention_by_gradient(
-    grads: jnp.ndarray,
-    num_pairs: int
-) -> List[Tuple[int, int, int]]:
-    """Select triplets based on gradient magnitude for 3D attention weights."""
-    grad_magnitudes = jnp.abs(grads)
-    
-    # Select top-k by gradient magnitude
-    grad_flat = grad_magnitudes.ravel()
-    selected_indices = np.argsort(grad_flat)[-num_pairs:]
-    rows, heads, feats = np.unravel_index(selected_indices, grads.shape)
-    triplets = list(zip(rows.tolist(), heads.tolist(), feats.tolist()))
-    
-    return triplets
-
-def _select_attention_by_clustering(
-    weights: jnp.ndarray,
-    n_clusters: int,
-    num_pairs_per_cluster: int
-) -> List[Tuple[int, int, int]]:
-    """Select triplets using clustering approach for 3D attention weights."""
-    input_dim, num_heads, head_dim = weights.shape
-    
-    # Reshape to 2D for clustering
-    weights_2d = weights.reshape(input_dim, -1)
-    weights_np = np.array(weights_2d)
-    
-    kmeans = _kmeans(n_clusters)
-    clusters = kmeans.fit_predict(weights_np)
-    
-    triplets = []
-    for cluster_idx in range(n_clusters):
-        # Get input indices in this cluster
-        input_indices = np.where(clusters == cluster_idx)[0]
-        
-        if len(input_indices) > 0:
-            # Select random input indices from this cluster
-            selected_inputs = np.random.choice(
-                input_indices,
-                size=min(num_pairs_per_cluster, len(input_indices))
-            )
-            
-            # For each selected input, pick a random head and feature
-            for input_idx in selected_inputs:
-                head_idx = np.random.randint(0, num_heads)
-                feat_idx = np.random.randint(0, head_dim)
-                triplets.append((int(input_idx), int(head_idx), int(feat_idx)))
-    
-    return triplets
+def _units_from_params(num_params: int, weights_per_unit: int, layer_name: str) -> int:
+    units = num_params // weights_per_unit
+    if units == 0:
+        raise ValueError(
+            f"num_params_per_layer={num_params} is smaller than one selectable unit "
+            f"({weights_per_unit} weights) in layer {layer_name}")
+    if num_params % weights_per_unit:
+        warnings.warn(
+            f"Layer {layer_name}: each selectable unit has {weights_per_unit} weights, so "
+            f"{units * weights_per_unit} (not {num_params}) weights will be Bayesian", stacklevel=3)
+    return units
 
 
 def select_bayesian_components(
     model,
     layer_names: Union[str, List[str]],
     method: Union[str, SelectionMethod] = 'magnitude',
-    num_pairs_per_layer: int = 100,
+    num_pairs_per_layer: Optional[int] = None,
     threshold: Optional[float] = None,
     n_clusters: int = 10,
-    param_info: Optional[Dict] = None
-) -> Dict[str, List[tuple]]:
+    param_info: Optional[Dict] = None,
+    num_params_per_layer: Optional[int] = None,
+    rng_key: RngLike = None,
+) -> Dict[str, Union[List[tuple], Dict[str, List[tuple]]]]:
     """
-    Select weight pairs for Bayesian treatment from multiple layers.
-    Supports dense, embedding, 1D conv, 2D conv, and attention layers.
-    Uses model's stored gradients when gradient-based selection is chosen.
+    Select weights for Bayesian treatment from layers of a trained DeterministicNN.
+
+    Args:
+        model: trained DeterministicNN
+        layer_names: layer name(s) to select from (dense, embedding, conv or attention)
+        method: 'magnitude', 'gradient', 'variance', 'clustering' or 'random'
+        num_pairs_per_layer: number of selection units per layer: weights for dense and
+            embedding layers, (in, out) channel pairs for conv layers (each pair covers
+            prod(kernel_size) weights), and weights in total for attention layers.
+            Defaults to 100 if neither this nor num_params_per_layer is given.
+        threshold: optional magnitude threshold (magnitude method only); at most
+            num_pairs_per_layer elements above it are selected
+        n_clusters: number of clusters for the clustering method
+        param_info: optional extra info, e.g. {'token_frequencies': {layer_name: array}}
+        num_params_per_layer: alternative to num_pairs_per_layer that counts kernel
+            weights, so budgets are comparable across layer types. Biases of the
+            output units touched by the selection are also made Bayesian.
+        rng_key: seed (int), JAX PRNG key or NumPy Generator for the random and
+            clustering methods. Defaults to a fixed seed, so results are reproducible.
+
+    Returns:
+        Dict mapping layer names to lists of index tuples (dense/embedding/conv), or
+        to dicts of per-component triplet lists (attention).
     """
-    # Convert single layer name to list
+    if num_pairs_per_layer is not None and num_params_per_layer is not None:
+        raise ValueError("Specify either num_pairs_per_layer or num_params_per_layer, not both")
+    if num_pairs_per_layer is None and num_params_per_layer is None:
+        num_pairs_per_layer = 100
+
     if isinstance(layer_names, str):
         layer_names = [layer_names]
-    
-    # Convert method to SelectionMethod if string
-    if isinstance(method, str):
-        method = SelectionMethod(method.lower())
-    
-    # Determine model type and get appropriate flatten function
-    flatten_fn = flatten_transformer_params_dict if isinstance(model.model, FlaxTransformer) else flatten_params_dict
-    
-    # Get flattened parameters
+    method = _as_method(method)
+    if threshold is not None and method != SelectionMethod.MAGNITUDE:
+        raise ValueError("threshold is only supported by the 'magnitude' method")
+    rng = _make_rng(rng_key)
+
+    flatten_fn = flatten_transformer_params_dict if isinstance(model.model, FlaxTransformer) \
+        else flatten_params_dict
     params = flatten_fn(model.get_params())
-    
-    # Get flattened gradients if needed
+
+    grads = None
     if method == SelectionMethod.GRADIENT:
-        if not hasattr(model, 'grad_history') or not model.grad_history:
-            raise ValueError("No gradient history available. Run training with gradient collection.")
+        if not getattr(model, 'grad_history', None):
+            raise ValueError("No gradient history available. Train the DeterministicNN "
+                             "with collect_gradients=True.")
         grads = flatten_fn(model.average_grads)
-    
-    # Get parameter history if needed
+    history = None
     if method == SelectionMethod.VARIANCE:
-        if not hasattr(model, 'params_history') or not model.params_history:
+        if not getattr(model, 'params_history', None):
             raise ValueError("No parameter history available for variance-based selection.")
-    
-    bayesian_components = {}
+        history = [flatten_fn(p) for p in model.params_history]
+
+    selected = {}
     for layer_name in layer_names:
         if layer_name not in params:
-            raise ValueError(f"Layer {layer_name} not found in model parameters")
-        
-        # Check if this is an attention layer
-        is_attention = False
-        if 'attention' in params[layer_name] or any(k in ['query', 'key', 'value', 'out'] for k in params[layer_name]):
-            is_attention = True
-            
-        if is_attention:
-            # For attention layers, we divide num_pairs_per_layer among components
-            # Each component will get num_pairs_per_component pairs
-            num_components = 4  # query, key, value, out
-            num_pairs_per_component = max(1, num_pairs_per_layer // num_components)
-            
-            # Handle attention layer
-            attention_params = {}
-            
-            # Get attention components
-            if 'attention' in params[layer_name]:
-                attention_weights = params[layer_name]['attention']
-            else:
-                attention_weights = params[layer_name]
-                
-            # Prepare method-specific parameters
-            if method == SelectionMethod.GRADIENT:
-                attention_grads = grads[layer_name].get('attention', grads[layer_name])
-                attention_params['grads'] = attention_grads
-                
-            elif method == SelectionMethod.VARIANCE:
-                # Collect parameter history for attention components
-                attention_history = {}
-                for component in ['query', 'key', 'value', 'out']:
-                    if component not in attention_weights:
-                        continue
-                    component_history = []
-                    for params_snapshot in model.params_history:
-                        flat_params = flatten_fn(params_snapshot)
-                        if layer_name not in flat_params:
-                            continue
-                        if 'attention' in flat_params[layer_name]:
-                            if component in flat_params[layer_name]['attention']:
-                                component_weights = flat_params[layer_name]['attention'][component]['kernel']
-                                component_history.append(component_weights)
-                        elif component in flat_params[layer_name]:
-                            component_weights = flat_params[layer_name][component]['kernel']
-                            component_history.append(component_weights)
-                    if component_history:
-                        attention_history[component] = {'kernel': jnp.stack(component_history)}
-                attention_params['param_history'] = attention_history
-            
-            # Call attention-specific selection function
-            try:
-                triplets = select_bayesian_attention_weights(
-                    weights=attention_weights,
-                    method=method,
-                    num_pairs=num_pairs_per_component,  # Pass the per-component count
-                    threshold=threshold,
-                    n_clusters=n_clusters,
-                    **{k: v for k, v in attention_params.items() if v is not None}
-                )
-                bayesian_components[layer_name] = triplets
-            except Exception as e:
-                print(f"Warning: Failed to process attention layer {layer_name}: {str(e)}")
-                continue
+            raise ValueError(f"Layer {layer_name} not found in model parameters. "
+                             f"Available layers: {sorted(params)}")
+        layer = params[layer_name]
 
+        if any(c in layer for c in ATTENTION_COMPONENTS):
+            k = num_pairs_per_layer if num_pairs_per_layer is not None else num_params_per_layer
+            comp_history = None
+            if history is not None:
+                comp_history = {c: {'kernel': jnp.stack([h[layer_name][c]['kernel'] for h in history])}
+                                for c in ATTENTION_COMPONENTS if c in layer}
+            selected[layer_name] = select_bayesian_attention_weights(
+                weights=layer, method=method, num_pairs=k,
+                grads=None if grads is None else grads[layer_name],
+                param_history=comp_history, threshold=threshold,
+                n_clusters=n_clusters, rng_key=rng)
+            continue
+
+        is_embedding = 'embedding' in layer
+        param_key = 'embedding' if is_embedding else 'kernel'
+        if param_key not in layer:
+            raise ValueError(f"Layer {layer_name} has no kernel or embedding "
+                             f"(parameters: {list(layer)}); it cannot be partially Bayesian")
+        weights = layer[param_key]
+        is_conv = weights.ndim >= 3
+        if not is_conv and weights.ndim != 2:
+            raise ValueError(f"Unexpected weight dimensions for {layer_name}: {weights.shape}")
+
+        if num_pairs_per_layer is not None:
+            k = num_pairs_per_layer
         else:
-            # Handle other layer types (dense, embedding, conv)
-            # Determine layer type and get weights
-            is_embedding = 'embed' in layer_name.lower()
-            param_key = 'embedding' if is_embedding else 'kernel'
-            
-            weights = params[layer_name][param_key]
-            weight_dims = len(weights.shape)
-            
-            # Determine layer type based on weight dimensions
-            if weight_dims == 2:
-                layer_type = 'embedding' if is_embedding else 'dense'
-            elif weight_dims in [3, 4]:
-                layer_type = 'conv1d' if weight_dims == 3 else 'conv2d'
-            else:
-                raise ValueError(f"Unexpected weight dimensions: {weight_dims}")
-            
-            # Prepare layer-specific parameters
-            layer_params = {
-                'weights': weights,
-                'method': method,
-                'layer_type': layer_type,
-                'num_pairs': num_pairs_per_layer,
-                'threshold': threshold,
-                'n_clusters': n_clusters
-            }
-            
-            # Add method-specific parameters
-            if method == SelectionMethod.GRADIENT:
-                layer_grads = grads[layer_name][param_key]
-                layer_params['grads'] = layer_grads
-                
-            elif method == SelectionMethod.VARIANCE:
-                # Flatten each params dict in the history
-                layer_param_history = jnp.stack([
-                    flatten_fn(params)[layer_name][param_key]
-                    for params in model.params_history
-                ])
-                layer_params['param_history'] = layer_param_history
-            
-            # Add embedding-specific parameters
+            per_unit = int(np.prod(weights.shape[:-2])) if is_conv else 1
+            k = _units_from_params(num_params_per_layer, per_unit, layer_name)
+
+        kwargs = dict(
+            weights=weights, method=method, num_pairs=k, threshold=threshold,
+            n_clusters=n_clusters, rng_key=rng,
+            grads=None if grads is None else grads[layer_name][param_key],
+            param_history=None if history is None else
+            jnp.stack([h[layer_name][param_key] for h in history]),
+        )
+        if is_conv:
+            selected[layer_name] = select_bayesian_weights_conv(layer_type=f"conv{weights.ndim - 2}d", **kwargs)
+        else:
+            freqs = None
             if is_embedding and param_info and 'token_frequencies' in param_info:
-                layer_params['token_frequencies'] = param_info['token_frequencies'].get(layer_name)
-            
-            # Select pairs based on layer type
-            try:
-                if layer_type in ['conv1d', 'conv2d']:
-                    pairs = select_bayesian_weights_conv(**layer_params)
-                else:
-                    pairs = select_bayesian_weights(**layer_params)
-                    
-                bayesian_components[layer_name] = pairs
-                
-            except Exception as e:
-                print(f"Warning: Failed to process layer {layer_name}: {str(e)}")
-                continue
-    
-    return bayesian_components
+                freqs = param_info['token_frequencies'].get(layer_name)
+            selected[layer_name] = select_bayesian_weights(
+                layer_type='embedding' if is_embedding else 'dense',
+                token_frequencies=freqs, **kwargs)
+
+    return selected
+
+
+def select_from_config(det_nn, select_neurons_config: Dict, rng_key: RngLike = None
+                       ) -> Dict[str, Union[List[tuple], Dict[str, List[tuple]]]]:
+    """Run select_bayesian_components from a PartialBNN `select_neurons_config` dict.
+    The fit's rng_key is used unless the config provides its own."""
+    cfg = dict(select_neurons_config)
+    missing = [k for k in ('method', 'layer_names') if k not in cfg]
+    if missing:
+        raise ValueError(f"select_neurons_config is missing required keys: {missing}")
+    method, layer_names = cfg.pop('method'), cfg.pop('layer_names')
+    if cfg.get('rng_key') is None:
+        cfg['rng_key'] = rng_key
+    return select_bayesian_components(det_nn, layer_names, method=method, **cfg)
+
+
+def assign_probabilistic_neurons(layer_configs: List[Dict],
+                                 probabilistic_neurons: Optional[Dict]) -> None:
+    """
+    Attach neuron-level selections to layer configs (in place).
+
+    Layers with a selection are made probabilistic even if they were not listed
+    in probabilistic_layer_names / num_probabilistic_layers; layers without one
+    keep their previous probabilistic status and are treated as fully Bayesian
+    if probabilistic. Duplicate indices are removed and unknown layer names or
+    empty selections raise an error.
+    """
+    probabilistic_neurons = dict(probabilistic_neurons or {})
+    known = [c['layer_name'] for c in layer_configs]
+    unknown = sorted(set(probabilistic_neurons) - set(known))
+    if unknown:
+        raise ValueError(f"probabilistic_neurons refers to unknown layers {unknown}. "
+                         f"Available layers: {known}")
+
+    def dedupe(indices, name):
+        unique = list(dict.fromkeys(tuple(int(i) for i in idx) for idx in indices))
+        if not unique:
+            raise ValueError(f"Empty selection of probabilistic neurons for {name}")
+        if len(unique) < len(indices):
+            warnings.warn(f"Removed {len(indices) - len(unique)} duplicate indices for {name}",
+                          stacklevel=3)
+        return unique
+
+    for config in layer_configs:
+        name = config['layer_name']
+        sel = probabilistic_neurons.get(name)
+        if sel is not None:
+            if isinstance(sel, dict):
+                sel = {comp: dedupe(idx, f"{name}/{comp}") for comp, idx in sel.items() if idx is not None}
+                if not sel:
+                    raise ValueError(f"Empty selection of probabilistic neurons for {name}")
+            else:
+                sel = dedupe(sel, name)
+            config['is_probabilistic'] = True
+        config['probabilistic_neurons'] = sel
