@@ -163,13 +163,15 @@ class BNN:
             self.mcmc = MCMC(kernel, num_warmup=num_warmup, num_samples=num_samples,
                             num_chains=num_chains, chain_method=chain_method,
                             progress_bar=progress_bar, jit_model_args=False)
-            self.mcmc.run(key, X, y, priors_sigma, extra_fields=extra_fields)
+            self.mcmc.run(key, X, y, priors_sigma, extra_fields=tuple(extra_fields or ()))
         
         else:
             # Single chain with restarts
             best_mcmc = None
             best_prob = -1.0
-            fields = ('accept_prob',) if 'accept_prob' not in extra_fields else extra_fields
+            fields = tuple(extra_fields or ())
+            if 'accept_prob' not in fields:
+                fields += ('accept_prob',)
 
             for i in range(max_num_restarts):
                 key = rng_key if i == 0 and rng_key is not None else jra.PRNGKey(i)

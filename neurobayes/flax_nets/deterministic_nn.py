@@ -176,7 +176,7 @@ class DeterministicNN:
             self.state = self.state.replace(params=self.average_params())
         
         if self.grad_history:  # Check if we collected any gradients
-            self.average_grads = jax.tree_map(
+            self.average_grads = jax.tree_util.tree_map(
                 lambda *epoch_grads: sum(epoch_grads) / len(epoch_grads),
                 *self.grad_history
             )
