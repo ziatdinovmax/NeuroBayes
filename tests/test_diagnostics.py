@@ -1,4 +1,5 @@
 import sys
+import warnings
 
 import pytest
 import jax
@@ -55,13 +56,20 @@ def test_bnn_run_diagnostics_returns_results_with_neff(data):
         assert stats["neff_min"] >= 0 and jnp.isfinite(stats["neff_mean"])
 
 
-def test_stuck_chain_is_flagged():
+def test_stuck_chain_is_flagged_without_hiding_other_weights():
     stuck = jnp.ones((1, 50, 3))          # sampler never moved
-    res = MCMCDiagnostics().analyze_samples({"Dense0_kernel_prob": stuck})
-    assert res["overall"]["neff_min"] == 0.0
-    assert res["overall"]["rhat_max"] == float("inf")
-    assert res["overall"]["percent_bad"] == 100.0
-    assert res["worst_params"][0]["param"] == "Dense0_kernel_prob"
+    moving = jax.random.normal(jax.random.PRNGKey(1), (1, 50, 2))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")    # no divide-by-zero RuntimeWarning
+        res = MCMCDiagnostics().analyze_samples(
+            {"Dense0_kernel_prob": stuck, "Dense0_bias_prob": moving})
+    overall = res["overall"]
+    assert overall["num_stuck"] == 3 and overall["total_params"] == 5
+    assert overall["neff_min"] == 0.0
+    assert overall["percent_bad"] >= 60.0                  # the 3 stuck weights count as bad
+    assert jnp.isfinite(overall["rhat_mean"]) and jnp.isfinite(overall["rhat_max"])
+    assert res["by_layer"]["Dense0"]["num_stuck"] == 3
+    assert any(p["param"] == "Dense0_kernel_prob" for p in res["worst_params"])
 
 
 def test_partial_bnn_sites_grouped_by_layer(data):

@@ -45,7 +45,8 @@ class MCMCDiagnostics:
     """
     Layer-by-layer MCMC diagnostics for (partially) Bayesian NNs: split R-hat
     and effective sample size (N_eff) of every stochastic weight. Weights whose
-    chain never moved get R-hat = inf and N_eff = 0, so they are flagged.
+    chain never moved get R-hat = inf and N_eff = 0: they are flagged as bad and
+    counted in 'num_stuck', and R-hat mean/max are computed over the other weights.
 
     Args:
         threshold_rhat: weights with R-hat above this are flagged
@@ -68,8 +69,10 @@ class MCMCDiagnostics:
             if layer is None:
                 continue
             samples = np.asarray(samples)
-            rhat = np.asarray(sgr(samples), dtype=float).ravel()
-            neff = np.asarray(ess(samples), dtype=float).ravel()
+            # Zero-variance (stuck) chains divide by zero; handled explicitly below
+            with np.errstate(divide='ignore', invalid='ignore'):
+                rhat = np.asarray(sgr(samples), dtype=float).ravel()
+                neff = np.asarray(ess(samples), dtype=float).ravel()
             # A chain that never moved (zero variance) gives NaN; count it as failed
             rhat[~np.isfinite(rhat)] = np.inf
             neff[~np.isfinite(neff)] = 0.0
@@ -104,9 +107,13 @@ class MCMCDiagnostics:
         return self.results
 
     def _stats(self, rhat: np.ndarray, neff: np.ndarray, count_key: str) -> Dict:
+        # Stuck weights (R-hat = inf) are counted separately so they don't turn the
+        # R-hat mean/max into inf and hide the other weights; they still count as bad.
+        finite = rhat[np.isfinite(rhat)]
         return {
-            'rhat_mean': float(rhat.mean()),
-            'rhat_max': float(rhat.max()),
+            'rhat_mean': float(finite.mean()) if finite.size else float('nan'),
+            'rhat_max': float(finite.max()) if finite.size else float('nan'),
+            'num_stuck': int((~np.isfinite(rhat)).sum()),
             'percent_bad': float((rhat > self.threshold_rhat).mean() * 100),
             'neff_mean': float(neff.mean()),
             'neff_min': float(neff.min()),
@@ -124,6 +131,8 @@ class MCMCDiagnostics:
         print(f"Total parameters: {overall['total_params']}")
         print(f"Mean R-hat: {overall['rhat_mean']:.3f}")
         print(f"Percent bad R-hat (> {self.threshold_rhat}): {overall['percent_bad']:.1f}%")
+        if overall['num_stuck']:
+            print(f"Stuck weights (chain never moved): {overall['num_stuck']}")
         print(f"Mean N_eff: {overall['neff_mean']:.1f}  (min {overall['neff_min']:.1f})")
         print(f"Percent low N_eff (< {self.threshold_neff}): {overall['percent_low_neff']:.1f}%")
 
@@ -133,6 +142,8 @@ class MCMCDiagnostics:
             print(f"  Parameters: {stats['num_params']}")
             print(f"  Mean R-hat: {stats['rhat_mean']:.3f}  (max {stats['rhat_max']:.3f})")
             print(f"  Percent bad R-hat: {stats['percent_bad']:.1f}%")
+            if stats['num_stuck']:
+                print(f"  Stuck weights: {stats['num_stuck']}")
             print(f"  Mean N_eff: {stats['neff_mean']:.1f}  (min {stats['neff_min']:.1f})")
             print(f"  Percent low N_eff: {stats['percent_low_neff']:.1f}%")
 
