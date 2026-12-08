@@ -30,7 +30,8 @@ class HeteroskedasticPartialBNN(HeteroskedasticBNN):
             Number of trainable layers at the end of deterministic_nn to be Bayesian, counting
             the two output heads as one layer (1 = output heads only)
         num_probabilistic_layers:
-            Deprecated, use num_bayesian_layers (= num_probabilistic_layers + 1)
+            Deprecated, use num_bayesian_layers. num_probabilistic_layers=N is the same as
+            num_bayesian_layers=N+1, or all trainable layers if the network has fewer
         probabilistic_layer_names:
             Names of neural network modules to be treated probabilistically
     """

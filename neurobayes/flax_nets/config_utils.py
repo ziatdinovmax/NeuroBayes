@@ -1,3 +1,4 @@
+import operator
 import os
 import sys
 import warnings
@@ -9,6 +10,9 @@ from .convnet import FlaxConvNet, FlaxConvNet2Head
 from .mlp import FlaxMLP, FlaxMLP2Head
 from .transformer import FlaxTransformer
 from .configs import extract_mlp_configs, extract_convnet_configs, extract_mlp2head_configs, extract_convnet2head_configs, extract_transformer_configs
+
+__all__ = ["extract_configs", "trainable_layers", "bayesian_layer_names",
+           "get_configs", "print_layer_configs"]
 
 
 @singledispatch
@@ -45,7 +49,8 @@ def _(net: FlaxTransformer, probabilistic_layers: List[str] = None,
 
 # Output heads of two-headed networks count as one layer
 _OUTPUT_HEADS = ("MeanHead", "VarianceHead")
-_PACKAGE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# trailing separator, so that e.g. a sibling folder "neurobayes_scripts/" is not matched
+_PACKAGE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + os.sep
 
 
 def trainable_layers(net) -> List[List[str]]:
@@ -67,12 +72,24 @@ def bayesian_layer_names(net, num_bayesian_layers: int) -> List[str]:
     """Names of the layers made Bayesian by num_bayesian_layers: the last
     num_bayesian_layers trainable layers, counting the output layer."""
     layers = trainable_layers(net)
-    if isinstance(num_bayesian_layers, bool) or not isinstance(num_bayesian_layers, int) \
-            or not 1 <= num_bayesian_layers <= len(layers):
+    try:  # any integer type (int, np.int64, ...), but not bool
+        k = None if isinstance(num_bayesian_layers, bool) else operator.index(num_bayesian_layers)
+    except TypeError:
+        k = None
+    if k is None or not 1 <= k <= len(layers):
         raise ValueError(
             f"num_bayesian_layers must be an integer from 1 (output layer only) to "
             f"{len(layers)} (all trainable layers) for {type(net).__name__}; got {num_bayesian_layers!r}")
-    return [name for layer in layers[-num_bayesian_layers:] for name in layer]
+    return [name for layer in layers[-k:] for name in layer]
+
+
+def _user_stacklevel() -> int:
+    """stacklevel that makes warnings.warn, called from the caller of this function,
+    point at the first frame outside the neurobayes package (the user's code)."""
+    frame, level = sys._getframe(1), 1
+    while frame is not None and os.path.abspath(frame.f_code.co_filename).startswith(_PACKAGE_DIR):
+        frame, level = frame.f_back, level + 1
+    return level
 
 
 def _warn_deprecated(net, num_probabilistic_layers: int, configs: List[Dict]) -> None:
@@ -92,10 +109,7 @@ def _warn_deprecated(net, num_probabilistic_layers: int, configs: List[Dict]) ->
         f"num_probabilistic_layers={num_probabilistic_layers} makes "
         f"{sorted(chosen) if chosen else 'no layers'} Bayesian; use {equivalent} for the same model. "
         f"num_bayesian_layers=K makes the last K trainable layers Bayesian, counting the output layer.")
-    if sys.version_info >= (3, 12):
-        warnings.warn(message, FutureWarning, skip_file_prefixes=(_PACKAGE_DIR,))
-    else:
-        warnings.warn(message, FutureWarning, stacklevel=4)
+    warnings.warn(message, FutureWarning, stacklevel=_user_stacklevel())
 
 
 def extract_configs(net, probabilistic_layers: Optional[List[str]] = None,

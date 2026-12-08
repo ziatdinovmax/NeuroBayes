@@ -4,7 +4,6 @@ output layer, for every architecture; num_probabilistic_layers keeps its old
 (architecture-dependent) meaning but warns and names the equivalent.
 """
 import os
-import sys
 import warnings
 
 import jax
@@ -71,10 +70,16 @@ def test_num_bayesian_layers_selects_last_k_layers(name):
             assert sampled_layers(cls, net, X, num_bayesian_layers=k) == expected
 
 
-@pytest.mark.parametrize("bad", [0, -1, 4, 1.0, True, "1"])
+@pytest.mark.parametrize("bad", [0, -1, 4, 1.0, True, "1", np.float64(2.0), np.int64(4)])
 def test_invalid_num_bayesian_layers(bad):
     with pytest.raises(ValueError, match="num_bayesian_layers must be"):
         bayesian_layer_names(nb.FlaxMLP([4, 3], 1), bad)
+
+
+@pytest.mark.parametrize("k", [np.int64(2), np.int32(2)])
+def test_numpy_integers_are_accepted(k):
+    net = nb.FlaxMLP([4, 3], 1)
+    assert bayesian_layer_names(net, k) == bayesian_layer_names(net, 2)
 
 
 def test_exactly_one_selector():
@@ -116,7 +121,10 @@ def test_deprecation_warning_points_at_caller():
     with pytest.warns(FutureWarning) as record:
         nb.PartialBayesianMLP(nb.FlaxMLP([4, 3], 1), num_probabilistic_layers=1)
     assert os.path.samefile(record[0].filename, __file__)
-    if sys.version_info >= (3, 12):     # through the wrapper too
-        with pytest.warns(FutureWarning) as record:
-            nb.PartialBNN(nb.FlaxMLP([4, 3], 1), num_probabilistic_layers=1)
-        assert os.path.samefile(record[0].filename, __file__)
+    # through the PartialBNN wrapper and the lower-level function too
+    with pytest.warns(FutureWarning) as record:
+        nb.PartialBNN(nb.FlaxMLP([4, 3], 1), num_probabilistic_layers=1)
+    assert os.path.samefile(record[0].filename, __file__)
+    with pytest.warns(FutureWarning) as record:
+        extract_configs(nb.FlaxMLP([4, 3], 1), num_probabilistic_layers=1)
+    assert os.path.samefile(record[0].filename, __file__)
