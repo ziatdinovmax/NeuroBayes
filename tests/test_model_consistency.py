@@ -8,14 +8,10 @@ These are properties, not stored numbers, so they hold across JAX/Flax/NumPyro
 versions. Known bugs are marked xfail(strict=True): when one is fixed, the test
 starts passing, pytest reports XPASS as a failure, and the marker must be removed.
 """
-import sys
-
 import pytest
 import jax
 import jax.numpy as jnp
 from numpyro import handlers
-
-sys.path.insert(0, "../neurobayes/")
 
 import neurobayes as nb
 from neurobayes.flax_nets.deterministic_nn import DeterministicNN

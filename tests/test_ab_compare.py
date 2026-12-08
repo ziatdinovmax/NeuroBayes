@@ -81,3 +81,55 @@ def test_config_comparison_pairs_by_task_and_seed():
     rows, problems = ab.compare(a, b, pair_on_config=False)
     assert not problems
     assert verdicts(rows)["nll"] == "worse"
+
+
+def test_regression_on_a_single_task_is_flagged():
+    # four tasks x three seeds; only task t3 gets consistently worse. Resampling all
+    # pairs together would mistake the between-task spread for noise.
+    gen = np.random.default_rng(4)
+    nll = np.repeat([0.2, 0.8, 1.5, 3.0], 3) + gen.normal(0, 0.02, 12)
+    a = records(nll, np.full(12, .3), np.zeros(12))
+    for i, r in enumerate(a):
+        r["task"], r["seed"] = f"t{i // 3}", i % 3
+    b = [dict(r) for r in a]
+    for r in b[9:]:
+        r["nll"] = r["gap_nll"] = r["nll"] + 0.5 + gen.normal(0, 0.05)
+    rows, _ = ab.compare(a, b)
+    assert verdicts(rows)["nll"] == "worse"
+
+
+def test_higher_is_better_metric(monkeypatch):
+    monkeypatch.setattr(ab, "METRICS", {"coverage95": (False, 0.02, "abs", True)})
+    gen = np.random.default_rng(5)
+    cov = gen.uniform(0.85, 0.95, 12)
+
+    def recs(values):
+        return [dict(r, coverage95=v) for r, v in zip(records(cov, cov, cov), values)]
+
+    def verdict(shift, noise):
+        rows, _ = ab.compare(recs(cov), recs(cov + shift + gen.normal(0, noise, 12)))
+        return verdicts(rows)["coverage95"]
+
+    assert verdict(-0.1, 0.01) == "worse"
+    assert verdict(+0.1, 0.01) == "better"
+    # a gain whose CI includes zero is neither
+    assert verdict(+0.05, 0.3) == "no clear difference"
+    assert verdict(-0.05, 0.3) == "no clear difference"
+
+
+def test_non_finite_metrics_are_problems():
+    a = records([0.5] * 6, [0.3] * 6, [0.0] * 6)
+    b = records([0.5] * 6, [0.3] * 6, [0.0] * 6)
+    b[2]["nll"] = float("nan")
+    b[3]["rmse"] = float("inf")
+    rows, problems = ab.compare(a, b)
+    assert len(problems) == 2 and all("non-finite" in p for p in problems)
+    _, regressions = ab.report(rows, problems, "A", "B")
+    assert regressions == []    # reported as problems, which make ab.py exit 1
+
+
+def test_paired_bootstrap_falls_back_without_repeated_seeds():
+    diffs = np.array([0.1, 0.3, -0.2, 0.4])
+    # one pair per task: stratified resampling would give a zero-width CI
+    _, lo, hi = ab.paired_bootstrap(diffs, strata=["a", "b", "c", "d"])
+    assert lo < hi

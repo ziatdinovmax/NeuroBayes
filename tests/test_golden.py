@@ -13,8 +13,6 @@ After an intentional change, regenerate with
     pytest tests/test_golden.py --update-golden
 and commit tests/golden/test_golden.npz with the change.
 """
-import sys
-
 import pytest
 import numpy as np
 import jax
@@ -22,8 +20,6 @@ import jax.numpy as jnp
 from numpyro import handlers
 from numpyro.distributions import constraints
 from numpyro.infer.util import log_density
-
-sys.path.insert(0, "../neurobayes/")
 
 import neurobayes as nb
 from neurobayes.flax_nets.deterministic_nn import DeterministicNN

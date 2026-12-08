@@ -7,8 +7,10 @@ tree with uncommitted changes). benchmarks/runner.py from *this* checkout is run
 against it, so
 both arms use identical tasks, configs and seeds in the same Python
 environment. Results are paired by (task, config, seed) and compared with a
-paired bootstrap; a metric counts as a regression only if it is worse by more
-than its threshold AND the 95% confidence interval excludes zero.
+paired bootstrap that resamples seeds within each task; a metric counts as a
+regression only if it is worse by more than its threshold AND the 95% confidence
+interval excludes zero. Failed runs and non-finite metrics are reported as
+problems.
 
     python benchmarks/ab.py --a main --b HEAD                      # refs
     python benchmarks/ab.py --a main --b .                         # uncommitted changes
@@ -44,15 +46,26 @@ METRICS = {
 }
 
 
-def _is_source_tree(path):
-    return os.path.isdir(os.path.join(path, "neurobayes"))
+def _source_dir(ref):
+    """The neurobayes source tree a directory argument refers to, or None for a git ref.
+
+    A directory inside a git working tree stands for that whole working tree, so
+    `--b .` works from any subdirectory of the checkout.
+    """
+    if not os.path.isdir(ref):
+        return None
+    top = subprocess.run(["git", "-C", ref, "rev-parse", "--show-toplevel"],
+                         capture_output=True, text=True)
+    path = top.stdout.strip() if top.returncode == 0 else os.path.abspath(ref)
+    return path if os.path.isdir(os.path.join(path, "neurobayes")) else None
 
 
 def run_arm(ref, label, out, seeds, tasks, configs):
     """Run the benchmark against a git ref (temporary worktree) or a source directory."""
     with tempfile.TemporaryDirectory(prefix=f"nb-ab-{label}-") as tmp:
-        use_dir = _is_source_tree(ref)
-        wt = os.path.abspath(ref) if use_dir else os.path.join(tmp, "src")
+        src = _source_dir(ref)
+        use_dir = src is not None
+        wt = src if use_dir else os.path.join(tmp, "src")
         if not use_dir:
             subprocess.run(["git", "-C", REPO, "worktree", "add", "--detach", "-q", wt, ref], check=True)
         try:
@@ -65,6 +78,11 @@ def run_arm(ref, label, out, seeds, tasks, configs):
                 cmd += ["--configs", *configs]
             # run from outside the repo so `import neurobayes` resolves to the worktree
             subprocess.run(cmd, check=True, env=env, cwd=tmp)
+            # make sure the runs really used this arm's code (not e.g. an installed copy)
+            used = {os.path.realpath(r["neurobayes_path"]) for r in load(out)}
+            if used - {os.path.realpath(wt)}:
+                raise RuntimeError(f"arm {label} should import neurobayes from {wt}, "
+                                   f"but the runs imported it from {sorted(used)}")
         finally:
             if not use_dir:
                 subprocess.run(["git", "-C", REPO, "worktree", "remove", "--force", wt], check=False)
@@ -74,11 +92,29 @@ def load(path):
     return [json.loads(line) for line in open(path) if line.strip()]
 
 
-def paired_bootstrap(diffs, n_boot=5000, seed=0):
+def paired_bootstrap(diffs, strata=None, n_boot=5000, seed=0):
+    """Mean of the paired differences and its 95% bootstrap CI.
+
+    With `strata` (the task of each pair), pairs are resampled within each task, so
+    the CI reflects seed-to-seed variation only: differences between tasks are not
+    treated as noise, and a consistent change on a single task is not drowned out.
+    That needs at least two pairs per task; otherwise all pairs are resampled together.
+    """
     diffs = np.asarray(diffs, float)
     rng = np.random.default_rng(seed)
-    means = diffs[rng.integers(0, len(diffs), size=(n_boot, len(diffs)))].mean(1)
+    groups = [diffs]
+    if strata is not None:
+        strata = np.asarray(strata)
+        by_task = [diffs[strata == s] for s in np.unique(strata)]
+        if min(len(g) for g in by_task) >= 2:
+            groups = by_task
+    sums = sum(g[rng.integers(0, len(g), size=(n_boot, len(g)))].sum(1) for g in groups)
+    means = sums / len(diffs)
     return float(diffs.mean()), float(np.percentile(means, 2.5)), float(np.percentile(means, 97.5))
+
+
+def _finite(x):
+    return x is None or np.isfinite(x)
 
 
 def compare(recs_a, recs_b, pair_on_config=True):
@@ -96,27 +132,37 @@ def compare(recs_a, recs_b, pair_on_config=True):
         elif ra["status"] != "ok" or rb["status"] != "ok":
             problems.append(f"{k}: A={ra['status']} B={rb['status']} "
                             f"{ra.get('error', '') or rb.get('error', '')}")
+        else:
+            bad = [f"{metric} {arm}={r[metric]}" for metric in METRICS
+                   for arm, r in (("A", ra), ("B", rb)) if not _finite(r.get(metric))]
+            if bad:
+                problems.append(f"{k}: non-finite " + ", ".join(bad))
 
     groups = defaultdict(list)
     for k in set(a) & set(b):
         if a[k]["status"] == "ok" and b[k]["status"] == "ok":
-            groups[k[1]].append((a[k], b[k]))
+            groups[k[1]].append((k[0], a[k], b[k]))
 
     rows = []
     for config, pairs in sorted(groups.items()):
         for metric, (lower_better, thr, thr_type, gated) in METRICS.items():
-            vals = [(ra.get(metric), rb.get(metric)) for ra, rb in pairs]
-            vals = [(x, y) for x, y in vals if x is not None and y is not None]
+            vals = [(task, ra.get(metric), rb.get(metric)) for task, ra, rb in pairs]
+            # non-finite values are listed as problems above
+            vals = [(t, x, y) for t, x, y in vals
+                    if x is not None and y is not None and np.isfinite(x) and np.isfinite(y)]
             if not vals:
                 continue
-            xa, xb = np.array(vals, float).T
-            mean_d, lo, hi = paired_bootstrap(xb - xa)
+            tasks = [t for t, _, _ in vals]
+            xa, xb = np.array([(x, y) for _, x, y in vals], float).T
+            mean_d, lo, hi = paired_bootstrap(xb - xa, strata=tasks)
             scale = np.mean(np.abs(xa)) if thr_type == "rel" else 1.0
             threshold = thr * scale
+            # in "worse" units (positive = worse) the CI is (lo, hi) or (-hi, -lo)
             worse_sign = 1 if lower_better else -1
-            if worse_sign * lo > 0 and worse_sign * mean_d > threshold:
+            worse_lo, worse_hi = sorted((worse_sign * lo, worse_sign * hi))
+            if worse_lo > 0 and worse_sign * mean_d > threshold:
                 verdict = "worse"
-            elif worse_sign * hi < 0 and -worse_sign * mean_d > threshold:
+            elif worse_hi < 0 and -worse_sign * mean_d > threshold:
                 verdict = "better"
             else:
                 verdict = "no clear difference"
@@ -128,7 +174,8 @@ def compare(recs_a, recs_b, pair_on_config=True):
 
 def report(rows, problems, label_a, label_b):
     lines = [f"## A/B: A = `{label_a}`, B = `{label_b}`", "",
-             "Paired over (task, seed); diff = B − A with a 95% bootstrap CI. A metric is "
+             "Paired over (task, seed); diff = B − A with a 95% bootstrap CI (seeds resampled "
+             "within each task). A metric is "
              "*worse*/*better* only if the CI excludes 0 and the change exceeds the threshold.", "",
              "| config | metric | n | A | B | B − A [95% CI] | threshold | verdict |",
              "|---|---|---|---|---|---|---|---|"]
@@ -145,6 +192,16 @@ def report(rows, problems, label_a, label_b):
     return "\n".join(lines), regressions
 
 
+def describe(ref, results_path):
+    """Label for an arm: the ref, its commit, and whether it had uncommitted changes."""
+    recs = load(results_path)
+    sha = recs[0].get("git_sha") if recs else None
+    if not sha:
+        return ref
+    dirty = " + uncommitted changes" if recs[0].get("git_dirty") else ""
+    return f"{ref} @ {sha[:10]}{dirty}"
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--a", help="git ref for arm A (baseline)")
@@ -158,6 +215,8 @@ def main():
     p.add_argument("--workdir", default=".", help="where result files and the report are written")
     p.add_argument("--report", default="ab_report.md")
     args = p.parse_args()
+    # runner.py runs in a temporary directory, so result paths must not be relative
+    args.workdir = os.path.abspath(args.workdir)
 
     if args.compare:
         path_a, path_b = args.compare
@@ -165,6 +224,8 @@ def main():
     else:
         if not (args.a and args.b):
             p.error("--a and --b are required unless --compare is used")
+        if bool(args.a_config) != bool(args.b_config):
+            p.error("--a-config and --b-config must be given together")
         os.makedirs(args.workdir, exist_ok=True)
         path_a = os.path.join(args.workdir, "ab_A.jsonl")
         path_b = os.path.join(args.workdir, "ab_B.jsonl")
@@ -175,8 +236,8 @@ def main():
         cfg_b = [args.b_config] if args.b_config else args.configs
         run_arm(args.a, "A", path_a, args.seeds, args.tasks, cfg_a)
         run_arm(args.b, "B", path_b, args.seeds, args.tasks, cfg_b)
-        label_a = args.a + (f" ({args.a_config})" if args.a_config else "")
-        label_b = args.b + (f" ({args.b_config})" if args.b_config else "")
+        label_a = describe(args.a, path_a) + (f" ({args.a_config})" if args.a_config else "")
+        label_b = describe(args.b, path_b) + (f" ({args.b_config})" if args.b_config else "")
 
     rows, problems = compare(load(path_a), load(path_b),
                              pair_on_config=not (args.a_config or args.b_config))

@@ -18,7 +18,11 @@ import sys
 import time
 import traceback
 
-import numpy as np
+# Silence the progress bars of SGD pre-training (tqdm >= 4.66 reads this when it is
+# imported, so it must be set before neurobayes is). Results are logged below instead.
+os.environ.setdefault("TQDM_DISABLE", "1")
+
+import numpy as np  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from tasks import TASKS  # noqa: E402
@@ -40,6 +44,15 @@ CONFIGS = {
 def git_sha(path):
     try:
         return subprocess.check_output(["git", "-C", path, "rev-parse", "HEAD"], text=True).strip()
+    except Exception:
+        return None
+
+
+def git_dirty(path):
+    """True if tracked files differ from HEAD (e.g. `ab.py --b .` with uncommitted changes)."""
+    try:
+        return bool(subprocess.check_output(
+            ["git", "-C", path, "status", "--porcelain", "--untracked-files=no"], text=True).strip())
     except Exception:
         return None
 
@@ -90,7 +103,7 @@ def main():
     import neurobayes as nb
     nb_path = os.path.dirname(os.path.dirname(os.path.abspath(nb.__file__)))
     meta = dict(label=args.label, neurobayes_path=nb_path, git_sha=git_sha(nb_path),
-                jax=jax.__version__, python=platform.python_version())
+                git_dirty=git_dirty(nb_path), jax=jax.__version__, python=platform.python_version())
     print(f"neurobayes from {nb_path} ({meta['git_sha']}), jax {jax.__version__}", flush=True)
 
     with open(args.out, "a") as fh:
