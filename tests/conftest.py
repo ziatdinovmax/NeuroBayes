@@ -23,6 +23,12 @@ def pytest_addoption(parser):
                      help="Regenerate reference outputs in tests/golden/ instead of comparing")
 
 
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers", "acceptance: end-to-end fits checked against accuracy and uncertainty ranges "
+                   "(slow; deselect with -m 'not acceptance')")
+
+
 class GoldenStore:
     """Reference arrays for one test module, keyed '<test name>/<key>'."""
 
