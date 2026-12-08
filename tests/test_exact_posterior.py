@@ -35,20 +35,38 @@ def exact_posterior(Phi, y, m0, s=PRIOR_SD, sigma=SIGMA):
     return m, S
 
 
-def assert_matches(samples, m, S):
-    """samples: (num_samples, k). Mean within 4.5 Monte Carlo standard errors,
-    standard deviations within 10%, correlations within 0.1."""
+def assert_matches(samples, m, S, num_chains=1):
+    """samples: (num_samples, k), chains concatenated. Effective sample sizes (ESS)
+    are computed per chain, so several chains also check between-chain agreement.
+
+    - means within 4.5 Monte Carlo standard errors, sd / sqrt(ESS);
+    - standard deviations within 10%;
+    - correlations within 4.5 standard errors on Fisher's z scale: atanh(r) has
+      standard error 1 / sqrt(n - 3), with n the ESS of the product of the two
+      standardized components. (NUTS draws can be anticorrelated, so the ESS of each
+      component alone overstates what the samples say about their correlation.)
+      Calibrated on 8 MCMC keys x 7 tests: the largest value was 3.3.
+    """
     samples = np.asarray(samples, np.float64)
+    def by_chain(x):
+        return x.reshape(num_chains, -1, *x.shape[1:])
     sd = np.sqrt(np.diag(S))
-    ess = np.asarray(effective_sample_size(samples[None]))
+    ess = np.asarray(effective_sample_size(by_chain(samples)))
     assert np.all(ess > 300), ess
     z = (samples.mean(0) - m) / (sd / np.sqrt(ess))
     assert np.all(np.abs(z) < 4.5), f"posterior mean off by {z} Monte Carlo SEs"
     ratio = samples.std(0) / sd
     assert np.all(np.abs(ratio - 1) < 0.1), f"posterior sd ratio {ratio}"
-    C = np.cov(samples.T)
-    corr = C / np.sqrt(np.outer(np.diag(C), np.diag(C)))
-    assert np.abs(corr - S / np.outer(sd, sd)).max() < 0.1
+    r = np.clip(np.corrcoef(samples.T), -1 + 1e-12, 1 - 1e-12)
+    rho = S / np.outer(sd, sd)
+    std = (samples - samples.mean(0)) / samples.std(0)
+    k = samples.shape[1]
+    for i in range(k):
+        for j in range(i + 1, k):
+            n = float(effective_sample_size(by_chain(std[:, i] * std[:, j])))
+            dev = abs(np.arctanh(r[i, j]) - np.arctanh(rho[i, j])) * np.sqrt(n - 3)
+            assert dev < 4.5, (f"correlation of parameters {i} and {j} is {r[i, j]:.3f}, "
+                               f"exact {rho[i, j]:.3f}: {dev:.1f} standard errors off")
 
 
 def fit(model, X, y, **kw):
@@ -93,7 +111,7 @@ def test_bnn_linear_model_two_chains():
     s = model.get_samples()
     theta = np.hstack([site(s, ".kernel")[..., 0], site(s, ".bias")])
     assert theta.shape[0] == 5000
-    assert_matches(theta, *exact_posterior(Phi, y, np.zeros(4)))
+    assert_matches(theta, *exact_posterior(Phi, y, np.zeros(4)), num_chains=2)
 
 
 # Partial BNNs: everything but the output layer is frozen at deterministic weights.

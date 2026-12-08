@@ -32,6 +32,7 @@ env:
 jobs:
   build-linux:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -69,7 +70,8 @@ jobs:
         flake8 . --count --exit-zero --max-complexity=10 --max-line-length=127 --statistics
 
     - name: Run tests with coverage
-      # --durations lists the slowest tests; most of their time is JAX compilation
+      # --durations lists the slowest tests; most of their time is JAX compilation.
+      # pytest.ini already deselects the acceptance tests; -m makes that explicit.
       run: |
         pytest -m "not acceptance" --durations=10 --cov=./ --cov-report=xml
 
@@ -90,6 +92,7 @@ jobs:
     # End-to-end fits checked against accuracy and uncertainty ranges
     # (tests/test_acceptance.py). One Python version, in parallel with the matrix.
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
     - uses: actions/checkout@v4
 
@@ -108,6 +111,7 @@ jobs:
         python -m pip install pytest
         if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
         pip install .
+        pip list
 
     - name: Run acceptance tests
       run: |

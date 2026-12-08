@@ -7,6 +7,9 @@ uncertain where it has no data. Ranges hold for the median over three seeds.
 These complement the other tests: test_model_consistency checks the wiring,
 test_exact_posterior checks the sampler against closed-form posteriors, and
 benchmarks/ab.py measures differences between versions on harder problems.
+
+They take a few minutes, so pytest.ini deselects them by default. Run them with
+    pytest -m acceptance
 """
 import numpy as np
 import jax
@@ -15,6 +18,7 @@ import numpyro.distributions as dist
 import pytest
 
 import neurobayes as nb
+from neurobayes.flax_nets import deterministic_nn
 
 pytestmark = pytest.mark.acceptance
 
@@ -178,17 +182,23 @@ REGRESSION = dict(rmse=(None, 0.75), coverage=(0.88, 0.99), noise_ratio=(0.75, 1
                   noise_corr=(0.9, None), gap_sd_ratio=(1.5, None))
 CLASSIFICATION = dict(accuracy=(0.93, None), ece=(None, 0.06), nll=(None, 0.15))
 
+# name: (bug present?, reason). Present bugs are strict xfails: once fixed, the test
+# must pass. The softmax fix (#59) adds deterministic_nn.log_class_probs; checking for
+# it lets this file and #59 merge in either order. Remove the entry once both are in.
 KNOWN_BUGS = {
-    "cls_bnn_probs": "Known bug: FlaxMLP(classification=True) outputs probabilities and BNN "
-                     "applies softmax again, so predictions are badly underconfident "
-                     "(ECE ~0.42). Fixed by #59.",
+    "cls_bnn_probs": (not hasattr(deterministic_nn, "log_class_probs"),
+                      "Known bug: FlaxMLP(classification=True) outputs probabilities and BNN "
+                      "applies softmax again, so predictions are badly underconfident "
+                      "(ECE ~0.42). Fixed by #59."),
 }
 
 
 def _cases():
     for name in MODELS:
-        marks = [pytest.mark.xfail(strict=True, raises=AssertionError, reason=KNOWN_BUGS[name])] \
-            if name in KNOWN_BUGS else []
+        marks = []
+        if name in KNOWN_BUGS:
+            present, reason = KNOWN_BUGS[name]
+            marks = [pytest.mark.xfail(present, strict=True, raises=AssertionError, reason=reason)]
         yield pytest.param(name, marks=marks, id=name)
 
 
