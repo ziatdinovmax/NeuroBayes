@@ -25,6 +25,10 @@ def log_class_probs(model, outputs: jnp.ndarray) -> jnp.ndarray:
     """Log class probabilities from a network's classification output, which is
     either logits or (with classification=True) probabilities."""
     if outputs_probabilities(model):
+        # The clip keeps log(0) finite when a probability underflows to 0. Such a class
+        # then gets no gradient: the softmax inside the network has already discarded
+        # the logits, so this is inherent to classification=True. Architectures that
+        # return logits (classification=False) avoid it and are numerically safer.
         return jnp.log(jnp.clip(outputs, 1e-30, 1.0))
     return jax.nn.log_softmax(outputs, axis=-1)
 
