@@ -25,10 +25,14 @@ class PartialBayesianTransformer(BNN):
         deterministic_weights: Pre-trained deterministic weights. If not provided,
             the transformer will be trained from scratch when running .fit() method
         probabilistic_layer_names: Names of transformer modules to be treated probabilistically.
-            Valid names include: "TokenEmbed_0", "PosEmbed_0", "Block{i}_Attention",
-            "Block{i}_MLP_dense1", "Block{i}_MLP_dense2", "FinalDense1", "FinalDense2"
-        num_probabilistic_layers: Alternative to probabilistic_layer_names.
-            Number of final layers to be treated as probabilistic
+            Valid names include: "TokenEmbed", "PosEmbed", "Block{i}_Attention",
+            "Block{i}_LayerNorm1", "Block{i}_MLP_dense1", "Block{i}_MLP_dense2",
+            "Block{i}_LayerNorm2", "FinalDense1", "FinalDense2"
+        num_bayesian_layers: Number of trainable layers at the end of the network to be
+            Bayesian, counting the output layer (1 = output layer only). Normalization
+            layers are not counted; the two output heads of two-headed networks count as one.
+        num_probabilistic_layers: Deprecated, use num_bayesian_layers. For Transformers it
+            counts the last modules including LayerNorms, and 0 makes no layer Bayesian.
         probabilistic_neurons: Optional dict mapping layer names to lists of (input_idx, output_idx) 
             tuples specifying which weight connections should be Bayesian.
             For layers not in this dict, the entire layer will be treated as Bayesian.
@@ -73,7 +77,8 @@ class PartialBayesianTransformer(BNN):
                  num_probabilistic_layers: int = None,
                  probabilistic_neurons: Optional[Dict[str, List[Tuple[int]]]] = None,
                  num_classes: Optional[int] = None,
-                 noise_prior: Optional[dist.Distribution] = None
+                 noise_prior: Optional[dist.Distribution] = None,
+                 num_bayesian_layers: Optional[int] = None
                  ) -> None:
         super().__init__(None, num_classes, noise_prior)
         
@@ -82,7 +87,7 @@ class PartialBayesianTransformer(BNN):
         
         # Extract configurations
         self.layer_configs = extract_configs(
-            transformer, probabilistic_layer_names, num_probabilistic_layers)
+            transformer, probabilistic_layer_names, num_probabilistic_layers, num_bayesian_layers)
         
         # For each layer, if a subset of neurons is specified, add that to the config.
         # Layers with a neuron-level selection are made probabilistic

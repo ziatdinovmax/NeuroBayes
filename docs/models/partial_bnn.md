@@ -23,18 +23,21 @@ mlp = nb.FlaxMLP(
     activation='tanh'          # Activation function
 )
 
-# Create PartialBNN model with only the last layer being Bayesian
-pbn = nb.PartialBNN(mlp, num_probabilistic_layers=1)
+# Create PartialBNN model with only the output layer being Bayesian
+pbn = nb.PartialBNN(mlp, num_bayesian_layers=1)
 ```
 
 ## Specifying Bayesian Components
 
 There are several ways to define which parts of the neural network should be treated as Bayesian:
 ### 1. Number of Probabilistic Layers
-Specify how many layers from the end of the network should be Bayesian:
+Specify how many layers from the end of the network should be Bayesian, counting the
+output layer. Normalization layers are not counted, and the two output heads of
+`FlaxMLP2Head`/`FlaxConvNet2Head` count as one layer. `nb.print_layer_configs(net)`
+lists the layers.
 ```python
-# Make the last 2 layers Bayesian
-pbn = nb.PartialBNN(mlp, num_probabilistic_layers=2)
+# Make the last 2 layers (last hidden layer + output layer) Bayesian
+pbn = nb.PartialBNN(mlp, num_bayesian_layers=2)
 ```
 ### 2. Named Layers
 Explicitly name the layers that should be Bayesian:
@@ -110,7 +113,7 @@ mlp = nb.FlaxMLP(
 )
 
 # Create model for classification
-model = nb.PartialBNN(mlp, num_classes=10, num_probabilistic_layers=1)
+model = nb.PartialBNN(mlp, num_classes=10, num_bayesian_layers=2)
 
 # Train model
 model.fit(X_train, y_train,  # y_train should contain class indices

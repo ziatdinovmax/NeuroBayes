@@ -66,7 +66,7 @@ model = nb.BNN(cnn)
 ### With Partial BNN
 ```python
 cnn = nb.FlaxConvNet(input_dim=2, conv_layers=[8, 32, 64], fc_layers=[128, 16], target_dim=1)
-model = nb.PartialBNN(cnn, num_probabilistic_layers=1)
+model = nb.PartialBNN(cnn, num_bayesian_layers=2)  # last hidden layer + output layer
 ```
 ### With Heteroskedastic BNN
 ```python

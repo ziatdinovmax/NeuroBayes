@@ -1,4 +1,7 @@
-from typing import Dict, List
+import os
+import sys
+import warnings
+from typing import Dict, List, Optional
 from functools import singledispatch
 from collections import OrderedDict
 
@@ -9,35 +12,115 @@ from .configs import extract_mlp_configs, extract_convnet_configs, extract_mlp2h
 
 
 @singledispatch
-def extract_configs(net, probabilistic_layers: List[str] = None, 
-                   num_probabilistic_layers: int = None) -> List[Dict]:
-    """Generic config extractor dispatch function"""
+def _extract_configs(net, probabilistic_layers: List[str] = None,
+                     num_probabilistic_layers: int = None) -> List[Dict]:
+    """Architecture-specific config extractor"""
     raise NotImplementedError(f"No config extractor implemented for {type(net)}")
 
-@extract_configs.register
+@_extract_configs.register
 def _(net: FlaxMLP, probabilistic_layers: List[str] = None, 
       num_probabilistic_layers: int = None) -> List[Dict]:
     return extract_mlp_configs(net, probabilistic_layers, num_probabilistic_layers)
 
-@extract_configs.register
+@_extract_configs.register
 def _(net: FlaxMLP2Head, probabilistic_layers: List[str] = None, 
       num_probabilistic_layers: int = None) -> List[Dict]:
     return extract_mlp2head_configs(net, probabilistic_layers, num_probabilistic_layers)
 
-@extract_configs.register
+@_extract_configs.register
 def _(net: FlaxConvNet, probabilistic_layers: List[str] = None, 
       num_probabilistic_layers: int = None) -> List[Dict]:
     return extract_convnet_configs(net, probabilistic_layers, num_probabilistic_layers)
 
-@extract_configs.register
+@_extract_configs.register
 def _(net: FlaxConvNet2Head, probabilistic_layers: List[str] = None, 
       num_probabilistic_layers: int = None) -> List[Dict]:
     return extract_convnet2head_configs(net, probabilistic_layers, num_probabilistic_layers)
 
-@extract_configs.register
+@_extract_configs.register
 def _(net: FlaxTransformer, probabilistic_layers: List[str] = None, 
       num_probabilistic_layers: int = None) -> List[Dict]:
     return extract_transformer_configs(net, probabilistic_layers, num_probabilistic_layers)
+
+
+# Output heads of two-headed networks count as one layer
+_OUTPUT_HEADS = ("MeanHead", "VarianceHead")
+_PACKAGE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def trainable_layers(net) -> List[List[str]]:
+    """
+    The layers that num_bayesian_layers counts, from input to output, as lists of
+    layer names: every layer in print_layer_configs(net) except normalization
+    layers, with the two output heads of a two-headed network grouped as one layer.
+    """
+    configs = _extract_configs(net, probabilistic_layers=[])
+    names = [c["layer_name"] for c in configs if c["layer_type"] != "layernorm"]
+    heads = [n for n in names if n in _OUTPUT_HEADS]
+    layers = [[n] for n in names if n not in _OUTPUT_HEADS]
+    if heads:
+        layers.append(heads)
+    return layers
+
+
+def bayesian_layer_names(net, num_bayesian_layers: int) -> List[str]:
+    """Names of the layers made Bayesian by num_bayesian_layers: the last
+    num_bayesian_layers trainable layers, counting the output layer."""
+    layers = trainable_layers(net)
+    if isinstance(num_bayesian_layers, bool) or not isinstance(num_bayesian_layers, int) \
+            or not 1 <= num_bayesian_layers <= len(layers):
+        raise ValueError(
+            f"num_bayesian_layers must be an integer from 1 (output layer only) to "
+            f"{len(layers)} (all trainable layers) for {type(net).__name__}; got {num_bayesian_layers!r}")
+    return [name for layer in layers[-num_bayesian_layers:] for name in layer]
+
+
+def _warn_deprecated(net, num_probabilistic_layers: int, configs: List[Dict]) -> None:
+    chosen = {c["layer_name"] for c in configs if c["is_probabilistic"]}
+    layers = trainable_layers(net)
+    equivalent = None
+    for k in range(1, len(layers) + 1):
+        if set(bayesian_layer_names(net, k)) == chosen:
+            equivalent = f"num_bayesian_layers={k}"
+            break
+    if equivalent is None:
+        ordered = [c["layer_name"] for c in configs if c["is_probabilistic"]]
+        equivalent = f"probabilistic_layer_names={ordered}"
+    message = (
+        f"num_probabilistic_layers is deprecated and will be removed in a future release: "
+        f"its meaning differs between architectures. For {type(net).__name__}, "
+        f"num_probabilistic_layers={num_probabilistic_layers} makes "
+        f"{sorted(chosen) if chosen else 'no layers'} Bayesian; use {equivalent} for the same model. "
+        f"num_bayesian_layers=K makes the last K trainable layers Bayesian, counting the output layer.")
+    if sys.version_info >= (3, 12):
+        warnings.warn(message, FutureWarning, skip_file_prefixes=(_PACKAGE_DIR,))
+    else:
+        warnings.warn(message, FutureWarning, stacklevel=4)
+
+
+def extract_configs(net, probabilistic_layers: Optional[List[str]] = None,
+                    num_probabilistic_layers: Optional[int] = None,
+                    num_bayesian_layers: Optional[int] = None) -> List[Dict]:
+    """
+    Layer configurations of net, with each layer marked probabilistic or not.
+
+    Exactly one of the following selects the Bayesian layers:
+        probabilistic_layers: layer names (see print_layer_configs)
+        num_bayesian_layers: the last K trainable layers, counting the output layer
+            (normalization layers are not counted; the two output heads of
+            FlaxMLP2Head/FlaxConvNet2Head count as one layer)
+        num_probabilistic_layers: deprecated; its meaning differs between architectures
+    """
+    given = [x is not None for x in (probabilistic_layers, num_probabilistic_layers, num_bayesian_layers)]
+    if sum(given) != 1:
+        raise ValueError("Specify exactly one of 'probabilistic_layer_names', 'num_bayesian_layers' "
+                         "or (deprecated) 'num_probabilistic_layers'")
+    if num_bayesian_layers is not None:
+        return _extract_configs(net, bayesian_layer_names(net, num_bayesian_layers), None)
+    configs = _extract_configs(net, probabilistic_layers, num_probabilistic_layers)
+    if num_probabilistic_layers is not None:
+        _warn_deprecated(net, num_probabilistic_layers, configs)
+    return configs
 
 
 def get_configs(model, pretty_print: bool = True) -> List[Dict]:
@@ -51,7 +134,7 @@ def get_configs(model, pretty_print: bool = True) -> List[Dict]:
     Returns:
         List of dictionaries with layer configurations
     """
-    configs = extract_configs(model, probabilistic_layers=['None'])
+    configs = _extract_configs(model, probabilistic_layers=['None'])
     
     # Function to simplify config dict
     def simplify_config(config: Dict) -> OrderedDict:

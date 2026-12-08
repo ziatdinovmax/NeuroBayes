@@ -26,8 +26,11 @@ class HeteroskedasticPartialBNN(HeteroskedasticBNN):
         deterministic_weights:
             Pre-trained deterministic weights, If not provided,
             the deterministic_nn will be trained from scratch when running .fit() method
-        num_probabilistic_layers
-            Number of layers at the end of deterministic_nn to be treated as fully stochastic ('Bayesian')
+        num_bayesian_layers:
+            Number of trainable layers at the end of deterministic_nn to be Bayesian, counting
+            the two output heads as one layer (1 = output heads only)
+        num_probabilistic_layers:
+            Deprecated, use num_bayesian_layers (= num_probabilistic_layers + 1)
         probabilistic_layer_names:
             Names of neural network modules to be treated probabilistically
     """
@@ -37,6 +40,7 @@ class HeteroskedasticPartialBNN(HeteroskedasticBNN):
                  deterministic_weights: Optional[Dict[str, jnp.ndarray]] = None,
                  num_probabilistic_layers: int = None,
                  probabilistic_layer_names: List[str] = None,
+                 num_bayesian_layers: Optional[int] = None,
                  ) -> None:
         super().__init__(None)
 
@@ -44,7 +48,7 @@ class HeteroskedasticPartialBNN(HeteroskedasticBNN):
         self.deterministic_weights = deterministic_weights
 
         self.layer_configs = extract_configs(
-            deterministic_nn, probabilistic_layer_names, num_probabilistic_layers)
+            deterministic_nn, probabilistic_layer_names, num_probabilistic_layers, num_bayesian_layers)
 
     def model(self,
               X: jnp.ndarray,

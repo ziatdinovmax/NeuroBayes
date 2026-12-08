@@ -59,7 +59,7 @@ model = nb.BNN(mlp)
 ### With Partial BNN
 ```python
 mlp = nb.FlaxMLP(hidden_dims=[64, 32], target_dim=1)
-model = nb.PartialBNN(mlp, num_probabilistic_layers=1)
+model = nb.PartialBNN(mlp, num_bayesian_layers=2)  # last hidden layer + output layer
 ```
 
 ### With Heteroskedastic BNN

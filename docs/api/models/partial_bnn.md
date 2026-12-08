@@ -25,7 +25,10 @@ ConvNets, and Transformers with a consistent API.
 - `architecture` - Neural network architecture (FlaxMLP, FlaxConvNet, or FlaxTransformer)
 - `deterministic_weights` - Pre-trained deterministic weights. If not provided,
   the network will be trained from scratch when running .fit() method
-- `num_probabilistic_layers` - Number of layers at the end to be treated as fully stochastic
+- `num_bayesian_layers` - Number of trainable layers at the end of the network to be Bayesian,
+  counting the output layer (1 = output layer only)
+- `num_probabilistic_layers` - Deprecated, use `num_bayesian_layers`. For MLPs and ConvNets it is
+  the number of hidden layers made Bayesian in addition to the output layer
 - `probabilistic_layer_names` - Names of neural network modules to be treated probabilistically
 - `num_classes` - Number of classes for classification task.
   If None, the model performs regression. Defaults to None.

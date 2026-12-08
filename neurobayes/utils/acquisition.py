@@ -49,7 +49,7 @@ def thompson_sampling(model,
         Indices into X_candidates of shape (batch_size,), and optionally their values.
 
     Example:
-        >>> model = nb.PartialBNN(nb.FlaxMLP([32, 16, 8], 1), num_probabilistic_layers=1)
+        >>> model = nb.PartialBNN(nb.FlaxMLP([32, 16, 8], 1), num_bayesian_layers=2)
         >>> model.fit(X_measured, y_measured)
         >>> idx = nb.utils.thompson_sampling(model, X_domain, rng_key=jra.PRNGKey(1))
         >>> x_next = X_domain[idx[0]]
