@@ -100,7 +100,7 @@ def test_transformer_initialization_regression(setup_transformer):
     # Initialize partial Bayesian transformer for regression
     pb_transformer = PartialBayesianTransformer(
         transformer=transformer,
-        num_probabilistic_layers=2
+        num_bayesian_layers=2
     )
     
     assert pb_transformer.is_regression
@@ -173,7 +173,7 @@ def test_transformer_set_data(setup_transformer):
     
     pb_transformer = PartialBayesianTransformer(
         transformer=transformer,
-        num_probabilistic_layers=1
+        num_bayesian_layers=1
     )
     
     # Test with both X and y
@@ -191,7 +191,7 @@ def test_transformer_set_data(setup_transformer):
     # Test with classification
     pb_transformer_cls = PartialBayesianTransformer(
         transformer=transformer,
-        num_probabilistic_layers=1,
+        num_bayesian_layers=1,
         num_classes=3
     )
     
@@ -213,7 +213,7 @@ def test_transformer_minimal_fit(setup_transformer, num_warmup, num_samples, sgd
     
     pb_transformer = PartialBayesianTransformer(
         transformer=transformer,
-        num_probabilistic_layers=1
+        num_bayesian_layers=1
     )
     
     try:
@@ -299,7 +299,7 @@ def test_transformer_predict_regression(setup_transformer, num_warmup, num_sampl
     # Create and fit with minimal steps for regression
     pb_transformer = PartialBayesianTransformer(
         transformer=transformer,
-        num_probabilistic_layers=1
+        num_bayesian_layers=1
     )
     
     pb_transformer.fit(
@@ -329,7 +329,7 @@ def test_transformer_predict_classification(setup_transformer_cls, num_warmup, n
     # Create and fit with minimal steps for classification
     pb_transformer = PartialBayesianTransformer(
         transformer=transformer,
-        num_probabilistic_layers=1,
+        num_bayesian_layers=1,
         num_classes=3
     )
     
@@ -362,7 +362,7 @@ def test_transformer_sample_from_posterior(setup_transformer):
     # Create and fit with minimal steps
     pb_transformer = PartialBayesianTransformer(
         transformer=transformer,
-        num_probabilistic_layers=1
+        num_bayesian_layers=1
     )
     
     pb_transformer.fit(

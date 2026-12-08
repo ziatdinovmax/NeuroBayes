@@ -24,7 +24,12 @@ class PartialBayesianConvNet(BNN):
     Args:
         convnet: Neural network architecture (FlaxConvNet)
         deterministic_weights: Pre-trained deterministic weights
-        num_probabilistic_layers: Number of layers at the end to be treated as stochastic
+        num_bayesian_layers: Number of trainable layers at the end of the network to be
+            Bayesian, counting the output layer (1 = output layer only). Normalization
+            layers are not counted; the two output heads of two-headed networks count as one.
+        num_probabilistic_layers: Deprecated, use num_bayesian_layers. Its meaning differs
+            between architectures (for MLPs and ConvNets it is the number of hidden layers
+            made Bayesian in addition to the output layer).
         probabilistic_layer_names: Names of ConvNet modules to be treated probabilistically
         probabilistic_neurons: Optional dict mapping layer names to lists tuples with
             indices that should be Bayesian. For conv layers, these are (input_channel, output_channel) indices;
@@ -60,14 +65,15 @@ class PartialBayesianConvNet(BNN):
                  probabilistic_layer_names: List[str] = None,
                  probabilistic_neurons: Optional[Dict[str, List[Tuple[int]]]] = None,
                  num_classes: Optional[int] = None,
-                 noise_prior: Optional[dist.Distribution] = None
+                 noise_prior: Optional[dist.Distribution] = None,
+                 num_bayesian_layers: Optional[int] = None
                  ) -> None:
         super().__init__(None, num_classes, noise_prior)
         
         self.deterministic_nn = convnet
         self.deterministic_weights = deterministic_weights
         self.layer_configs = extract_configs(
-            convnet, probabilistic_layer_names, num_probabilistic_layers)
+            convnet, probabilistic_layer_names, num_probabilistic_layers, num_bayesian_layers)
             
         # Add probabilistic units to configs
         # Layers with a neuron-level selection are made probabilistic

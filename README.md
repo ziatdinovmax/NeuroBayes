@@ -37,11 +37,11 @@ posterior_mean, posterior_var = model.predict(X_domain)
 Partially Bayesian Neural Networks replace constant weights with probabilistic distributions only in a subset of the network's layers. This approach is more computationally efficient while still providing good uncertainty estimates. By default, the deterministic part of PBNNs is trained using Maximum A Posteriori approximation, with stochastic weight averaging applied at the end of each training trajectory.
 
 ```python3
-# Number of probabilistic ('Bayesian') layers
-num_probabilistic_layers = 2 # two last learnable layers + output layer
+# Number of probabilistic ('Bayesian') layers, counted from the end and including the output layer
+num_bayesian_layers = 3  # two last hidden layers + output layer
 
 # Intitalize a PBNN model
-model = nb.PartialBNN(architecture, num_probabilistic_layers=num_probabilistic_layers)
+model = nb.PartialBNN(architecture, num_bayesian_layers=num_bayesian_layers)
 # Train
 model.fit(X_measured, y_measured, num_warmup=1000, num_samples=1000)
 # Make a prediction on unmeasured points or the full domain
@@ -97,7 +97,7 @@ posterior_mean, posterior_var = model.predict(X_domain)
 For partially Bayesian heteroskedastic NN:
 ```python3
 # Initialize and train
-model = nb.HeteroskedasticPartialBNN(architecture, num_probabilistic_layers=2)
+model = nb.HeteroskedasticPartialBNN(architecture, num_bayesian_layers=3)
 model.fit(X_measured, y_measured, sgd_epochs=5000, sgd_lr=5e-3, num_warmup=1000, num_samples=1000)
 # Make a prediction
 posterior_mean, posterior_var = model.predict(X_domain)

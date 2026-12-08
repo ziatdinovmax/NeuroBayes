@@ -496,7 +496,7 @@ def assign_probabilistic_neurons(layer_configs: List[Dict],
     Attach neuron-level selections to layer configs (in place).
 
     Layers with a selection are made probabilistic even if they were not listed
-    in probabilistic_layer_names / num_probabilistic_layers. Layers without one
+    in probabilistic_layer_names / num_bayesian_layers. Layers without one
     get back the probabilistic status they had from the architecture config, so
     a layer that was only probabilistic because of an earlier selection does not
     silently become fully Bayesian. Duplicate indices are removed; empty attention

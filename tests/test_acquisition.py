@@ -14,7 +14,7 @@ from neurobayes.utils.acquisition import thompson_sampling
 def fitted():
     X = jnp.linspace(0, 1, 30)[:, None]
     y = 4 * X[:, 0]                         # monotone: max at x=1, min at x=0
-    model = nb.PartialBNN(nb.FlaxMLP([8, 8], 1), num_probabilistic_layers=1)
+    model = nb.PartialBNN(nb.FlaxMLP([8, 8], 1), num_bayesian_layers=2)
     model.fit(X, y, num_warmup=100, num_samples=100, sgd_epochs=300, progress_bar=False,
               rng_key=jax.random.PRNGKey(0))
     X_cand = jnp.linspace(0, 1, 101)[:, None]

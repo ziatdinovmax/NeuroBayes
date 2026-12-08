@@ -16,7 +16,12 @@ class PartialBNN:
         architecture: Neural network architecture (FlaxMLP, FlaxConvNet, or FlaxTransformer)
         deterministic_weights: Pre-trained deterministic weights. If not provided,
             the network will be trained from scratch when running .fit() method
-        num_probabilistic_layers: Number of layers at the end to be treated as fully stochastic
+        num_bayesian_layers: Number of trainable layers at the end of the network to be
+            Bayesian, counting the output layer (1 = output layer only). Normalization
+            layers are not counted; the two output heads of two-headed networks count as one.
+        num_probabilistic_layers: Deprecated, use num_bayesian_layers. Its meaning differs
+            between architectures (for MLPs and ConvNets it is the number of hidden layers
+            made Bayesian in addition to the output layer).
         probabilistic_layer_names: Names of neural network modules to be treated probabilistically
         num_classes: Number of classes for classification task.
             If None, the model performs regression. Defaults to None.
@@ -29,7 +34,8 @@ class PartialBNN:
                  probabilistic_layer_names: Optional[List[str]] = None,
                  probabilistic_neurons: Optional[Dict[str, List[Tuple[int]]]] = None,
                  num_classes: Optional[int] = None,
-                 noise_prior: Optional[dist.Distribution] = None
+                 noise_prior: Optional[dist.Distribution] = None,
+                 num_bayesian_layers: Optional[int] = None
                  ) -> None:
         
         self.architecture = architecture
@@ -44,7 +50,8 @@ class PartialBNN:
                 probabilistic_layer_names=probabilistic_layer_names,
                 probabilistic_neurons=probabilistic_neurons,
                 num_classes=num_classes,
-                noise_prior=noise_prior
+                noise_prior=noise_prior,
+                num_bayesian_layers=num_bayesian_layers
             )
         elif issubclass(arch_class, FlaxMLP):
             self._model = PartialBayesianMLP(
@@ -54,7 +61,8 @@ class PartialBNN:
                 probabilistic_layer_names=probabilistic_layer_names,
                 probabilistic_neurons=probabilistic_neurons,
                 num_classes=num_classes,
-                noise_prior=noise_prior
+                noise_prior=noise_prior,
+                num_bayesian_layers=num_bayesian_layers
             )
         elif issubclass(arch_class, FlaxConvNet):
             self._model = PartialBayesianConvNet(
@@ -64,7 +72,8 @@ class PartialBNN:
                 probabilistic_layer_names=probabilistic_layer_names,
                 probabilistic_neurons=probabilistic_neurons,
                 num_classes=num_classes,
-                noise_prior=noise_prior
+                noise_prior=noise_prior,
+                num_bayesian_layers=num_bayesian_layers
             )
         else:
             raise ValueError(

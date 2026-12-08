@@ -31,10 +31,10 @@ def setup_partial_bnn_mlp():
         activation='tanh'
     )
     
-    # Create PartialBNN model with the last layer as probabilistic
+    # Create PartialBNN model with the last hidden layer and the output layer Bayesian
     partial_bnn = PartialBNN(
         architecture=mlp,
-        num_probabilistic_layers=1
+        num_bayesian_layers=2
     )
     
     return {'X': X, 'y': y, 'partial_bnn': partial_bnn, 'key': key, 'mlp': mlp}
