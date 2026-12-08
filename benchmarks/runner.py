@@ -1,0 +1,126 @@
+"""
+Run benchmark tasks x model configs x seeds with whatever `neurobayes` is first
+on the import path, writing one JSON line per run.
+
+ab.py runs this script once per git ref, with PYTHONPATH pointing at a worktree
+of that ref, so both sides use identical task definitions, configs and seeds.
+Configs only use API that has existed for a long time (BNN, PartialBNN,
+fit/predict) so older refs can be benchmarked too.
+
+    python benchmarks/runner.py --out results.jsonl --seeds 0 1 2
+"""
+import argparse
+import json
+import os
+import platform
+import subprocess
+import sys
+import time
+import traceback
+
+# Silence the progress bars of SGD pre-training (tqdm >= 4.66 reads this when it is
+# imported, so it must be set before neurobayes is). Results are logged below instead.
+os.environ.setdefault("TQDM_DISABLE", "1")
+
+import numpy as np  # noqa: E402
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from tasks import TASKS  # noqa: E402
+
+HIDDEN = [32, 16, 8]
+
+# name -> dict(kind, kwargs for the constructor, kwargs for fit)
+# pbnn_bayesK: the last K layers, counting the output layer, are Bayesian.
+# (For MLPs and ConvNets, num_probabilistic_layers=N means N hidden layers plus the output.)
+CONFIGS = {
+    "bnn": dict(kind="bnn", hidden=[16, 8], fit=dict(num_warmup=300, num_samples=300)),
+    "pbnn_bayes2": dict(kind="pbnn", hidden=HIDDEN, init=dict(num_probabilistic_layers=1),
+                        fit=dict(num_warmup=300, num_samples=300, sgd_epochs=1000)),
+    "pbnn_bayes3": dict(kind="pbnn", hidden=HIDDEN, init=dict(num_probabilistic_layers=2),
+                        fit=dict(num_warmup=300, num_samples=300, sgd_epochs=1000)),
+}
+
+
+def git_sha(path):
+    try:
+        return subprocess.check_output(["git", "-C", path, "rev-parse", "HEAD"], text=True).strip()
+    except Exception:
+        return None
+
+
+def git_dirty(path):
+    """True if tracked files differ from HEAD (e.g. `ab.py --b .` with uncommitted changes)."""
+    try:
+        return bool(subprocess.check_output(
+            ["git", "-C", path, "status", "--porcelain", "--untracked-files=no"], text=True).strip())
+    except Exception:
+        return None
+
+
+def metrics(mean, var, y_true, y_noisy, mask=None):
+    mean, var = np.asarray(mean, float).ravel(), np.asarray(var, float).ravel()
+    if mask is not None:
+        mean, var, y_true, y_noisy = mean[mask], var[mask], y_true[mask], y_noisy[mask]
+    sd = np.sqrt(var)
+    coverage = float(np.mean(np.abs(y_noisy - mean) <= 1.96 * sd))
+    return dict(
+        rmse=float(np.sqrt(np.mean((mean - y_true) ** 2))),
+        nll=float(np.mean(0.5 * np.log(2 * np.pi * var) + 0.5 * (y_noisy - mean) ** 2 / var)),
+        coverage95=coverage,
+        coverage_error=abs(coverage - 0.95),
+    )
+
+
+def run_one(nb, jax, task_name, config_name, seed):
+    data = TASKS[task_name](seed)
+    cfg = CONFIGS[config_name]
+    net = nb.FlaxMLP(cfg["hidden"], 1)
+    model = nb.BNN(net) if cfg["kind"] == "bnn" else nb.PartialBNN(net, **cfg.get("init", {}))
+    t = time.time()
+    model.fit(data["X_train"], data["y_train"], progress_bar=False,
+              rng_key=jax.random.PRNGKey(seed), **cfg["fit"])
+    fit_seconds = time.time() - t
+    mean, var = model.predict(data["X_test"])
+    extra = model.mcmc.get_extra_fields()
+    rec = dict(fit_seconds=fit_seconds,
+               divergences=int(np.sum(extra["diverging"])) if "diverging" in extra else None,
+               **metrics(mean, var, data["y_test_true"], data["y_test_noisy"]))
+    rec.update({f"gap_{k}": v for k, v in
+                metrics(mean, var, data["y_test_true"], data["y_test_noisy"], data["gap"]).items()})
+    return rec
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--out", required=True)
+    p.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2])
+    p.add_argument("--tasks", nargs="+", default=list(TASKS))
+    p.add_argument("--configs", nargs="+", default=list(CONFIGS))
+    p.add_argument("--label", default=None, help="stored with every record (e.g. 'A' or 'B')")
+    args = p.parse_args()
+
+    import jax
+    import neurobayes as nb
+    nb_path = os.path.dirname(os.path.dirname(os.path.abspath(nb.__file__)))
+    meta = dict(label=args.label, neurobayes_path=nb_path, git_sha=git_sha(nb_path),
+                git_dirty=git_dirty(nb_path), jax=jax.__version__, python=platform.python_version())
+    print(f"neurobayes from {nb_path} ({meta['git_sha']}), jax {jax.__version__}", flush=True)
+
+    with open(args.out, "a") as fh:
+        for task in args.tasks:
+            for config in args.configs:
+                for seed in args.seeds:
+                    rec = dict(task=task, config=config, seed=seed, **meta)
+                    try:
+                        rec.update(status="ok", **run_one(nb, jax, task, config, seed))
+                    except Exception as e:  # record failures instead of aborting the run
+                        rec.update(status="error", error=f"{type(e).__name__}: {e}",
+                                   traceback=traceback.format_exc(limit=3))
+                    print(json.dumps(rec), file=fh, flush=True)
+                    summary = (f"nll={rec['nll']:.3f} rmse={rec['rmse']:.3f} cov={rec['coverage95']:.2f}"
+                               if rec["status"] == "ok" else rec["error"])
+                    print(f"{task:15s} {config:11s} seed={seed} {summary}", flush=True)
+
+
+if __name__ == "__main__":
+    main()

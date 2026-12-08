@@ -1,3 +1,4 @@
+import importlib.util
 import sys
 
 import pytest
@@ -12,7 +13,10 @@ from neurobayes.flax_nets.deterministic_nn import DeterministicNN
 from neurobayes.flax_nets.parameter_selection import (
     select_bayesian_components, assign_probabilistic_neurons)
 
-METHODS = ["magnitude", "gradient", "variance", "clustering", "random"]
+needs_sklearn = pytest.mark.skipif(importlib.util.find_spec("sklearn") is None,
+                                   reason="the clustering method needs scikit-learn")
+CLUSTERING = pytest.param("clustering", marks=needs_sklearn)
+METHODS = ["magnitude", "gradient", "variance", CLUSTERING, "random"]
 SWA = {'schedule': 'constant', 'start_pct': 0.5}
 
 
@@ -85,6 +89,7 @@ def test_attention_and_embedding_selection(transformer_det, method):
     assert len(sel["TokenEmbed"]) == 10 and len(set(sel["TokenEmbed"])) == 10
 
 
+@needs_sklearn
 def test_clustering_with_fewer_pairs_than_clusters(mlp_det):
     det, _, _ = mlp_det
     sel = select_bayesian_components(det, ["Dense1"], method="clustering",
@@ -92,7 +97,7 @@ def test_clustering_with_fewer_pairs_than_clusters(mlp_det):
     assert len(sel["Dense1"]) == 3
 
 
-@pytest.mark.parametrize("method", ["random", "clustering"])
+@pytest.mark.parametrize("method", ["random", CLUSTERING])
 def test_selection_is_reproducible(mlp_det, method):
     det, _, _ = mlp_det
     run = lambda key: select_bayesian_components(det, ["Dense1"], method=method,
