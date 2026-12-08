@@ -2,6 +2,7 @@ import logging
 logger = logging.getLogger(__name__)
 
 from typing import Dict, Tuple, Optional, Union, List, Type
+from collections.abc import Mapping
 from enum import Enum
 
 import jax
@@ -28,22 +29,28 @@ def pretrained_prior_mean(pretrained: Dict, name: str, shape: Tuple[int, ...]) -
     `pretrained` is normally the full params tree of the same architecture
     (e.g. DeterministicNN.state.params), looked up by that path. For backward
     compatibility a flat {layer_name: {'kernel': ..., 'bias': ...}} dict, or a
-    tree whose layers are found by flattening, is also accepted.
+    tree whose layers are found by flattening, is also accepted. Any mapping
+    works, including Flax's FrozenDict.
     """
     path = name.split('.')
-    candidates = []
-    node = pretrained
-    for key in path:
-        node = node.get(key) if isinstance(node, dict) else None
-        if node is None:
-            break
-    candidates.append(node)
     layer, param = path[-2], path[-1]
-    candidates.append(pretrained.get(layer, {}).get(param) if isinstance(pretrained.get(layer), dict) else None)
-    flat = flatten_params_dict(pretrained)
-    candidates.append(flat.get(layer, {}).get(param) if isinstance(flat.get(layer), dict) else None)
 
-    for value in candidates:
+    def by_path():
+        node = pretrained
+        for key in path:
+            if not isinstance(node, Mapping) or key not in node:
+                return None
+            node = node[key]
+        return node
+
+    def by_layer(tree):
+        entry = tree.get(layer)
+        return entry.get(param) if isinstance(entry, Mapping) else None
+
+    # tried in this order; flattening only if the first two fail
+    lookups = (by_path, lambda: by_layer(pretrained), lambda: by_layer(flatten_params_dict(pretrained)))
+    for lookup in lookups:
+        value = lookup()
         if value is not None:
             if tuple(jnp.shape(value)) != tuple(shape):
                 raise ValueError(f"Pretrained value for '{name}' has shape {jnp.shape(value)}, "

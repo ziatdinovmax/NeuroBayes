@@ -2,6 +2,7 @@ import inspect
 import re
 
 from typing import List, Dict, Any, Callable
+from collections.abc import Mapping
 
 import jax
 import jax.numpy as jnp
@@ -185,10 +186,11 @@ def flatten_params_dict(params_dict: Dict[str, Any]) -> Dict[str, Any]:
     flattened = {}
     for module_dict in params_dict.values():
         for key, value in module_dict.items():
-            if isinstance(value, dict) and 'kernel' in value and 'bias' in value:
+            # Mapping, not dict, so that Flax's FrozenDict works too
+            if isinstance(value, Mapping) and 'kernel' in value and 'bias' in value:
                 # Found a parameter dictionary
                 flattened[key] = value
-            elif isinstance(value, dict):
+            elif isinstance(value, Mapping):
                 # Keep searching deeper
                 flattened.update(flatten_params_dict({key: value}))
     return flattened

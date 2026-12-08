@@ -9,6 +9,7 @@ versions. Known bugs are marked xfail(strict=True): when one is fixed, the test
 starts passing, pytest reports XPASS as a failure, and the marker must be removed.
 """
 import pytest
+import flax
 import jax
 import jax.numpy as jnp
 from numpyro import handlers
@@ -73,6 +74,16 @@ def test_bnn_with_pretrained_priors_reproduces_network(kind):
     det = deterministic(ARCHS[kind](), X)
     model = nb.BNN(det.model, pretrained_priors=det.state.params)
     tr = at_prior_mean(model.model, X)
+    assert jnp.allclose(tr["mu"]["value"], det.predict(X), atol=ATOL)
+
+
+@pytest.mark.parametrize("kind", ["mlp", "transformer"])
+def test_pretrained_priors_accept_frozen_dict(kind):
+    """Weights from older Flax versions or checkpoint loaders come as a FrozenDict."""
+    X = data_for(kind)
+    det = deterministic(ARCHS[kind](), X)
+    frozen = flax.core.freeze(det.state.params)
+    tr = at_prior_mean(nb.BNN(det.model, pretrained_priors=frozen).model, X)
     assert jnp.allclose(tr["mu"]["value"], det.predict(X), atol=ATOL)
 
 
@@ -223,6 +234,10 @@ def test_pretrained_priors_accept_flat_dict_and_check_shapes():
     det = deterministic(ARCHS["mlp"](), X)
     flat = {layer: p for module in det.state.params.values() for layer, p in module.items()}
     tr = at_prior_mean(nb.BNN(det.model, pretrained_priors=flat).model, X)
+    assert jnp.allclose(tr["mu"]["value"], det.predict(X), atol=ATOL)
+    # a tree whose layers are only found by flattening, frozen
+    wrapped = flax.core.freeze({"wrapper": det.state.params})
+    tr = at_prior_mean(nb.BNN(det.model, pretrained_priors=wrapped).model, X)
     assert jnp.allclose(tr["mu"]["value"], det.predict(X), atol=ATOL)
 
     other = deterministic(nb.FlaxMLP([4, 5], 1), X)          # different hidden size
