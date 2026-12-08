@@ -16,13 +16,18 @@ NOISE_SD = 0.1  # on standardized targets
 DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 
 
-def _finish(X_all, y_true, in_gap, n_train, seed, add_noise=True):
+def _finish(X_all, y_true, in_gap, n_train, seed, add_noise=True, standardize=False):
     """Split into training points (outside the gap) and test points. For real
-    data (add_noise=False) the measured values serve as both truth and observations."""
+    data (add_noise=False) the measured values serve as both truth and observations.
+    standardize=True rescales targets to zero mean and unit sd of the training
+    points (test points are not used, as in real use)."""
     rng = np.random.default_rng(seed)
     y_noisy = y_true + NOISE_SD * rng.standard_normal(len(y_true)) if add_noise else y_true
     train = np.sort(rng.choice(np.flatnonzero(~in_gap), size=n_train, replace=False))
     test = np.setdiff1d(np.arange(len(y_true)), train)
+    if standardize:
+        mean, sd = y_noisy[train].mean(), y_noisy[train].std()
+        y_true, y_noisy = (y_true - mean) / sd, (y_noisy - mean) / sd
     return dict(X_train=X_all[train], y_train=y_noisy[train], X_test=X_all[test],
                 y_test_true=y_true[test], y_test_noisy=y_noisy[test], gap=in_gap[test])
 
@@ -62,13 +67,12 @@ def _plasmonic(inputs: str, n_train: int, gap_cols=(45, 56)) -> Callable:
         coords = d["coords"].astype(np.int64)
         h, w = d["image_shape"]
         y = d["prominence"].astype(np.float64)
-        y = (y - y.mean()) / y.std()
         in_gap = (coords[:, 1] >= gap_cols[0]) & (coords[:, 1] < gap_cols[1])
         if inputs == "map":
             X = coords / np.array([h - 1, w - 1], np.float64)
         else:
             X = d["patches"].astype(np.float32)[..., None]
-        return _finish(X, y, in_gap, n_train, seed, add_noise=False)
+        return _finish(X, y, in_gap, n_train, seed, add_noise=False, standardize=True)
     return make
 
 

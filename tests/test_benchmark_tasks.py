@@ -37,6 +37,14 @@ def test_plasmonic_data_matches_published_notebook():
     assert d["peak_energy"].min() > 0.3 and d["peak_energy"].max() < 0.6     # eV, plasmon range
 
 
+@pytest.mark.parametrize("name", ["plasmonic_map", "plasmonic_patch"])
+def test_real_data_standardized_with_training_points(name):
+    d = TASKS[name](0)
+    assert np.isclose(d["y_train"].mean(), 0, atol=1e-12)
+    assert np.isclose(d["y_train"].std(), 1)
+    assert not np.isclose(np.concatenate([d["y_train"], d["y_test_true"]]).mean(), 0, atol=1e-3)
+
+
 def test_training_points_avoid_the_gap():
     d = TASKS["plasmonic_map"](0)
     gap_cols = (45, 56)

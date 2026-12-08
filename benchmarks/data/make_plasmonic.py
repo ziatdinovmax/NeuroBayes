@@ -7,7 +7,7 @@ Source: https://www.dropbox.com/s/1tguc2zraiyxg7h/Plasmonic_EELS_FITO0_edgehole_
 'energy axis' (1496,) in eV, 'scale'). Data acquired by K. Roccapriore; see
 "Physics discovery in nanoplasmonic systems via autonomous experiments in
 scanning transmission electron microscopy", arXiv:2108.03290. Used with the
-authors' permission.
+authors' permission; attribution is in benchmarks/data/NOTICE.
 
 The derivation follows the atomai/gpax DKL plasmon notebooks
 (atomai_dkl_plasmons.ipynb, gpax_viDKL_plasmons.ipynb) without depending on
