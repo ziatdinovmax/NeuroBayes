@@ -8,7 +8,7 @@ import jax
 import jax.random as jra
 import jax.numpy as jnp
 import flax
-from jax.nn import softmax
+from ..flax_nets.deterministic_nn import log_class_probs
 
 import numpyro
 import numpyro.distributions as dist
@@ -101,9 +101,11 @@ class BNN:
             sig = numpyro.sample("sig", self.noise_prior)
             numpyro.sample("y", dist.Normal(mu, sig), obs=y)
         else: # Classification case
-            logits = net(X, enable_dropout=False)
-            probs = numpyro.deterministic("probs", softmax(logits, axis=-1))
-            numpyro.sample("y", dist.Categorical(probs=probs), obs=y)
+            # The network outputs logits, or probabilities if it was built with
+            # classification=True; never apply a second softmax to probabilities.
+            log_probs = log_class_probs(self.nn, net(X, enable_dropout=False))
+            probs = numpyro.deterministic("probs", jnp.exp(log_probs))
+            numpyro.sample("y", dist.Categorical(logits=log_probs), obs=y)
 
     def fit(self, X: jnp.ndarray, y: jnp.ndarray,
             num_warmup: int = 2000, num_samples: int = 2000,

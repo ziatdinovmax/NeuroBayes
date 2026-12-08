@@ -15,6 +15,24 @@ class TrainState(train_state.TrainState):
     batch_stats: Any
 
 
+def outputs_probabilities(model) -> bool:
+    """True if the architecture already applies a softmax to its output
+    (FlaxMLP / FlaxConvNet / FlaxTransformer built with classification=True)."""
+    return bool(getattr(model, "classification", False))
+
+
+def log_class_probs(model, outputs: jnp.ndarray) -> jnp.ndarray:
+    """Log class probabilities from a network's classification output, which is
+    either logits or (with classification=True) probabilities."""
+    if outputs_probabilities(model):
+        # The clip keeps log(0) finite when a probability underflows to 0. Such a class
+        # then gets no gradient: the softmax inside the network has already discarded
+        # the logits, so this is inherent to classification=True. Architectures that
+        # return logits (classification=False) avoid it and are numerically safer.
+        return jnp.log(jnp.clip(outputs, 1e-30, 1.0))
+    return jax.nn.log_softmax(outputs, axis=-1)
+
+
 class DeterministicNN:
     """
     Args:
@@ -276,13 +294,13 @@ class DeterministicNN:
         
     def cross_entropy_loss(self, params: Dict, inputs: jnp.ndarray,
                         targets: jnp.ndarray, rngs: Dict) -> jnp.ndarray:
-        logits = self.model.apply(
-            {'params': params}, 
-            inputs, 
+        outputs = self.model.apply(
+            {'params': params},
+            inputs,
             enable_dropout=True,
             rngs=rngs
         )
-        return -jnp.mean(jnp.sum(targets * jax.nn.log_softmax(logits), axis=-1))
+        return -jnp.mean(jnp.sum(targets * log_class_probs(self.model, outputs), axis=-1))
 
     def predict(self, X: jnp.ndarray) -> jnp.ndarray:
         X = self.set_data(X)
@@ -292,7 +310,7 @@ class DeterministicNN:
     def _predict(self, state, X):
         predictions = state.apply_fn({'params': state.params}, X, enable_dropout=False)
         if self.loss == 'classification':
-            return jax.nn.softmax(predictions)
+            return jnp.exp(log_class_probs(self.model, predictions))
         return predictions
     
     def set_data(self, X: jnp.ndarray, y: jnp.ndarray = None) -> jnp.ndarray:
