@@ -1,0 +1,14 @@
+plasmonic_eels.npz
+------------------
+Derived by make_plasmonic.py from the plasmonic nanoparticle STEM-EELS dataset
+(a HAADF image and a co-registered low-loss spectrum image), acquired by
+K. M. Roccapriore. Included in NeuroBayes, for its benchmarks, with the
+permission of the authors.
+
+If you use these data, please cite:
+
+    K. M. Roccapriore et al., "Physics discovery in nanoplasmonic systems via
+    autonomous experiments in scanning transmission electron microscopy",
+    arXiv:2108.03290 (2021).
+
+Original file: Plasmonic_EELS_FITO0_edgehole_01.npy
