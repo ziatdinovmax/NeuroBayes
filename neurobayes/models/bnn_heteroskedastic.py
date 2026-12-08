@@ -6,8 +6,8 @@ import numpyro
 import numpyro.distributions as dist
 from numpyro.contrib.module import random_flax_module
 
-from .bnn import BNN
-from ..utils.utils import put_on_device, flatten_params_dict
+from .bnn import BNN, pretrained_prior_mean
+from ..utils.utils import put_on_device
 
 
 # Added to the predicted noise variance before taking the square root, so that a
@@ -51,16 +51,9 @@ class HeteroskedasticBNN(BNN):
               **kwargs) -> None:
         """Heteroskedastic BNN model"""
 
-        # Pretrained weights keyed by layer name (e.g. 'Dense0', 'VarianceHead')
-        pretrained = (flatten_params_dict(self.pretrained_priors)
-                      if self.pretrained_priors is not None else None)
-
         def prior(name, shape):
-            if pretrained is not None:
-                param_path = name.split('.')
-                layer_name = param_path[-2]
-                param_type = param_path[-1]  # kernel or bias
-                return dist.Normal(pretrained[layer_name][param_type], priors_sigma)
+            if self.pretrained_priors is not None:
+                return dist.Normal(pretrained_prior_mean(self.pretrained_priors, name, shape), priors_sigma)
             return dist.Normal(0., priors_sigma)
 
         input_shape = X.shape[1:] if X.ndim > 2 else (X.shape[-1],)
