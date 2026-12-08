@@ -15,6 +15,7 @@ import jax.numpy as jnp
 from numpyro import handlers
 
 import neurobayes as nb
+from neurobayes.flax_nets import extract_configs
 from neurobayes.flax_nets.deterministic_nn import DeterministicNN
 
 ATOL = 1e-5
@@ -132,10 +133,10 @@ def test_partial_bnn_with_all_layers_probabilistic(kind):
     X = data_for(kind)
     det = deterministic(ARCHS[kind](), X)
     cls = PARTIAL_CASES[kind][0]
-    total = len(cls(det.model, deterministic_weights=det.state.params,
-                    num_probabilistic_layers=0).layer_configs)
+    # every layer, LayerNorms included (num_bayesian_layers does not count those)
+    names = [c["layer_name"] for c in extract_configs(det.model, probabilistic_layers=[])]
     model = cls(det.model, deterministic_weights=det.state.params,
-                num_probabilistic_layers=total)
+                probabilistic_layer_names=names)
     tr = at_prior_mean(model.model, X)
     assert jnp.allclose(tr["mu"]["value"], det.predict(X), atol=ATOL)
 
@@ -157,7 +158,7 @@ def test_heteroskedastic_reproduces_network(kind, partial):
     det = deterministic(HET_ARCHS[kind](), X, loss="heteroskedastic")
     if partial:
         model = nb.HeteroskedasticPartialBNN(det.model, deterministic_weights=det.state.params,
-                                             num_probabilistic_layers=1)
+                                             num_bayesian_layers=2)
     else:
         model = nb.HeteroskedasticBNN(det.model, pretrained_priors=det.state.params)
     tr = at_prior_mean(model.model, X)
@@ -177,7 +178,7 @@ def test_classification_probs_and_likelihood_match_training_loss(partial):
     det = deterministic(ARCHS["mlp"](t=3), X, loss="classification")
     if partial:
         model = nb.PartialBayesianMLP(det.model, deterministic_weights=det.state.params,
-                                      num_probabilistic_layers=1, num_classes=3)
+                                      num_bayesian_layers=2, num_classes=3)
     else:
         model = nb.BNN(det.model, num_classes=3, pretrained_priors=det.state.params)
     tr = at_prior_mean(model.model, X, y)
@@ -197,7 +198,7 @@ def test_classification_flag_does_not_double_softmax(partial):
     logits = nb.FlaxMLP([6, 5], 2).apply({"params": det.state.params}, X, enable_dropout=False)
     if partial:
         model = nb.PartialBayesianMLP(det.model, deterministic_weights=det.state.params,
-                                      num_probabilistic_layers=1, num_classes=2)
+                                      num_bayesian_layers=2, num_classes=2)
     else:
         model = nb.BNN(det.model, num_classes=2, pretrained_priors=det.state.params)
     probs = at_prior_mean(model.model, X)["probs"]["value"]

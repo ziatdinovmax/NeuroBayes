@@ -18,7 +18,6 @@ import numpyro.distributions as dist
 import pytest
 
 import neurobayes as nb
-from neurobayes.flax_nets import deterministic_nn
 
 pytestmark = pytest.mark.acceptance
 
@@ -112,23 +111,23 @@ SGD = dict(sgd_epochs=1000)
 MODELS = {
     # name: (task, constructor, extra fit kwargs)
     "bnn": ("smooth1d", lambda: nb.BNN(nb.FlaxMLP([16], 1)), {}),
-    "pbnn": ("smooth1d", lambda: nb.PartialBNN(nb.FlaxMLP([32, 16], 1), num_probabilistic_layers=1), SGD),
-    "pbnn_neurons": ("smooth1d", lambda: nb.PartialBNN(nb.FlaxMLP([32, 16], 1), num_probabilistic_layers=0),
+    "pbnn": ("smooth1d", lambda: nb.PartialBNN(nb.FlaxMLP([32, 16], 1), num_bayesian_layers=2), SGD),
+    "pbnn_neurons": ("smooth1d", lambda: nb.PartialBNN(nb.FlaxMLP([32, 16], 1), num_bayesian_layers=1),
                      dict(SGD, select_neurons_config=dict(method="magnitude", layer_names=["Dense1"],
                                                           num_pairs_per_layer=64))),
     "pbnn_conv": ("peaks1d", lambda: nb.PartialBNN(nb.FlaxConvNet(1, [4, 8], [16], 1),
-                                                   num_probabilistic_layers=1), SGD),
+                                                   num_bayesian_layers=2), SGD),
     "pbnn_transformer": ("tokens", lambda: nb.PartialBNN(nb.FlaxTransformer(
         vocab_size=4, d_model=16, nhead=2, num_layers=1, dim_feedforward=32, dropout_rate=0.0,
-        max_seq_length=6), num_probabilistic_layers=1), SGD),
+        max_seq_length=6), num_bayesian_layers=1), SGD),
     "het_bnn": ("hetero1d", lambda: nb.HeteroskedasticBNN(nb.FlaxMLP2Head([16], 1)), {}),
     "het_pbnn": ("hetero1d", lambda: nb.HeteroskedasticPartialBNN(nb.FlaxMLP2Head([32, 16], 1),
-                                                                  num_probabilistic_layers=1), SGD),
+                                                                  num_bayesian_layers=2), SGD),
     "het_variance_model": ("hetero1d", lambda: nb.VarianceModelHeteroskedasticBNN(
         nb.FlaxMLP([16], 1), _variance_model, _variance_prior), {}),
     "cls_bnn": ("blobs", lambda: nb.BNN(nb.FlaxMLP([16], 3), num_classes=3), {}),
     "cls_bnn_probs": ("blobs", lambda: nb.BNN(nb.FlaxMLP([16], 3, classification=True), num_classes=3), {}),
-    "cls_pbnn": ("blobs", lambda: nb.PartialBNN(nb.FlaxMLP([32, 16], 3), num_probabilistic_layers=1,
+    "cls_pbnn": ("blobs", lambda: nb.PartialBNN(nb.FlaxMLP([32, 16], 3), num_bayesian_layers=2,
                                                 num_classes=3), SGD),
 }
 TASKS = dict(smooth1d=smooth1d, hetero1d=hetero1d, peaks1d=peaks1d, tokens=tokens, blobs=blobs)
@@ -183,14 +182,8 @@ REGRESSION = dict(rmse=(None, 0.75), coverage=(0.88, 0.99), noise_ratio=(0.75, 1
 CLASSIFICATION = dict(accuracy=(0.93, None), ece=(None, 0.06), nll=(None, 0.15))
 
 # name: (bug present?, reason). Present bugs are strict xfails: once fixed, the test
-# must pass. The softmax fix (#59) adds deterministic_nn.log_class_probs; checking for
-# it lets this file and #59 merge in either order. Remove the entry once both are in.
-KNOWN_BUGS = {
-    "cls_bnn_probs": (not hasattr(deterministic_nn, "log_class_probs"),
-                      "Known bug: FlaxMLP(classification=True) outputs probabilities and BNN "
-                      "applies softmax again, so predictions are badly underconfident "
-                      "(ECE ~0.42). Fixed by #59."),
-}
+# must pass, and the entry must be removed.
+KNOWN_BUGS = {}
 
 
 def _cases():
