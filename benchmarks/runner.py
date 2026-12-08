@@ -26,12 +26,14 @@ from tasks import TASKS  # noqa: E402
 HIDDEN = [32, 16, 8]
 
 # name -> dict(kind, kwargs for the constructor, kwargs for fit)
+# pbnn_bayesK: the last K layers, counting the output layer, are Bayesian.
+# (For MLPs and ConvNets, num_probabilistic_layers=N means N hidden layers plus the output.)
 CONFIGS = {
     "bnn": dict(kind="bnn", hidden=[16, 8], fit=dict(num_warmup=300, num_samples=300)),
-    "pbnn_last1": dict(kind="pbnn", hidden=HIDDEN, init=dict(num_probabilistic_layers=1),
-                       fit=dict(num_warmup=300, num_samples=300, sgd_epochs=1000)),
-    "pbnn_last2": dict(kind="pbnn", hidden=HIDDEN, init=dict(num_probabilistic_layers=2),
-                       fit=dict(num_warmup=300, num_samples=300, sgd_epochs=1000)),
+    "pbnn_bayes2": dict(kind="pbnn", hidden=HIDDEN, init=dict(num_probabilistic_layers=1),
+                        fit=dict(num_warmup=300, num_samples=300, sgd_epochs=1000)),
+    "pbnn_bayes3": dict(kind="pbnn", hidden=HIDDEN, init=dict(num_probabilistic_layers=2),
+                        fit=dict(num_warmup=300, num_samples=300, sgd_epochs=1000)),
 }
 
 

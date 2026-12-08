@@ -76,8 +76,8 @@ def test_failed_and_unpaired_runs_are_reported():
 
 
 def test_config_comparison_pairs_by_task_and_seed():
-    a = records([0.5] * 6, [0.3] * 6, [0.0] * 6, config="pbnn_last1")
-    b = records([0.9] * 6, [0.3] * 6, [0.0] * 6, config="pbnn_last2")
+    a = records([0.5] * 6, [0.3] * 6, [0.0] * 6, config="pbnn_bayes2")
+    b = records([0.9] * 6, [0.3] * 6, [0.0] * 6, config="pbnn_bayes3")
     rows, problems = ab.compare(a, b, pair_on_config=False)
     assert not problems
     assert verdicts(rows)["nll"] == "worse"

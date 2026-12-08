@@ -12,7 +12,7 @@ than its threshold AND the 95% confidence interval excludes zero.
 
     python benchmarks/ab.py --a main --b HEAD                      # refs
     python benchmarks/ab.py --a main --b .                         # uncommitted changes
-    python benchmarks/ab.py --a main --b main --a-config pbnn_last1 --b-config pbnn_last2   # configs
+    python benchmarks/ab.py --a main --b main --a-config pbnn_bayes2 --b-config pbnn_bayes3   # configs
     python benchmarks/ab.py --compare a.jsonl b.jsonl               # existing results
 
 Exit code 1 if any gated metric regressed (usable as a CI gate), else 0.
