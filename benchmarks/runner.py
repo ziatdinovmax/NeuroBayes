@@ -5,11 +5,13 @@ on the import path, writing one JSON line per run.
 ab.py runs this script once per git ref, with PYTHONPATH pointing at a worktree
 of that ref, so both sides use identical task definitions, configs and seeds.
 Configs only use API that has existed for a long time (BNN, PartialBNN,
-fit/predict) so older refs can be benchmarked too.
+fit/predict) so older refs can be benchmarked too; on refs from before
+num_bayesian_layers, the equivalent num_probabilistic_layers is passed instead.
 
     python benchmarks/runner.py --out results.jsonl --seeds 0 1 2
 """
 import argparse
+import inspect
 import json
 import os
 import platform
@@ -31,14 +33,13 @@ HIDDEN = [32, 16, 8]
 
 # name -> dict(kind, network, kwargs for the constructor, kwargs for fit, accepted inputs)
 # pbnn_*bayesK: the last K layers, counting the output layer, are Bayesian.
-# (For MLPs and ConvNets, num_probabilistic_layers=N means N hidden layers plus the output.)
 CONFIGS = {
     "bnn": dict(kind="bnn", hidden=[16, 8], fit=dict(num_warmup=300, num_samples=300)),
-    "pbnn_bayes2": dict(kind="pbnn", hidden=HIDDEN, init=dict(num_probabilistic_layers=1),
+    "pbnn_bayes2": dict(kind="pbnn", hidden=HIDDEN, init=dict(num_bayesian_layers=2),
                         fit=dict(num_warmup=300, num_samples=300, sgd_epochs=1000)),
-    "pbnn_bayes3": dict(kind="pbnn", hidden=HIDDEN, init=dict(num_probabilistic_layers=2),
+    "pbnn_bayes3": dict(kind="pbnn", hidden=HIDDEN, init=dict(num_bayesian_layers=3),
                         fit=dict(num_warmup=300, num_samples=300, sgd_epochs=1000)),
-    "pbnn_conv_bayes2": dict(kind="pbnn", net="conv2d", init=dict(num_probabilistic_layers=1),
+    "pbnn_conv_bayes2": dict(kind="pbnn", net="conv2d", init=dict(num_bayesian_layers=2),
                              fit=dict(num_warmup=300, num_samples=300, sgd_epochs=500),
                              inputs=("image2d",)),
 }
@@ -84,11 +85,21 @@ def metrics(mean, var, y_true, y_noisy, mask=None):
     )
 
 
+def init_kwargs(nb, cfg):
+    """Constructor kwargs. Refs from before num_bayesian_layers get the equivalent
+    num_probabilistic_layers: N = K - 1 for the MLPs and ConvNets used here."""
+    kw = dict(cfg.get("init", {}))
+    if "num_bayesian_layers" in kw and \
+            "num_bayesian_layers" not in inspect.signature(nb.PartialBNN.__init__).parameters:
+        kw["num_probabilistic_layers"] = kw.pop("num_bayesian_layers") - 1
+    return kw
+
+
 def run_one(nb, jax, task_name, config_name, seed):
     data = TASKS[task_name](seed)
     cfg = CONFIGS[config_name]
     net = make_net(nb, cfg)
-    model = nb.BNN(net) if cfg["kind"] == "bnn" else nb.PartialBNN(net, **cfg.get("init", {}))
+    model = nb.BNN(net) if cfg["kind"] == "bnn" else nb.PartialBNN(net, **init_kwargs(nb, cfg))
     t = time.time()
     model.fit(data["X_train"], data["y_train"], progress_bar=False,
               rng_key=jax.random.PRNGKey(seed), **cfg["fit"])

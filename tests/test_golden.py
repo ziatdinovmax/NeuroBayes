@@ -108,7 +108,7 @@ def _models():
         "bnn_classification": (lambda net, p: nb.BNN(net, num_classes=2, pretrained_priors=p), "mlp", "cls"),
         "bnn_conv2d": (lambda net, p: nb.BNN(net, pretrained_priors=p), "conv2d", "reg1"),
         "pbnn_mlp_layers": (lambda net, p: nb.PartialBayesianMLP(
-            net, deterministic_weights=p, num_probabilistic_layers=1), "mlp", "reg2"),
+            net, deterministic_weights=p, num_bayesian_layers=2), "mlp", "reg2"),
         "pbnn_mlp_neurons": (lambda net, p: nb.PartialBayesianMLP(
             net, deterministic_weights=p, probabilistic_layer_names=["Dense2"],
             probabilistic_neurons={"Dense0": [(0, 1), (2, 4), (1, 4)]}), "mlp", "reg2"),
@@ -122,9 +122,9 @@ def _models():
                                    "Block0_MLP_dense1": [(2, 5)]}), "transformer", "reg1"),
         "het_bnn": (lambda net, p: nb.HeteroskedasticBNN(net, pretrained_priors=p), "mlp2head", "reg1"),
         "het_pbnn": (lambda net, p: nb.HeteroskedasticPartialBNN(
-            net, deterministic_weights=p, num_probabilistic_layers=1), "mlp2head", "reg1"),
+            net, deterministic_weights=p, num_bayesian_layers=2), "mlp2head", "reg1"),
         "het_pbnn_conv": (lambda net, p: nb.HeteroskedasticPartialBNN(
-            net, deterministic_weights=p, num_probabilistic_layers=1), "conv2d_2head", "reg1"),
+            net, deterministic_weights=p, num_bayesian_layers=2), "conv2d_2head", "reg1"),
         "variance_model_bnn": (lambda net, p: nb.VarianceModelHeteroskedasticBNN(
             nb.FlaxMLP([6, 5], 1), _variance_model, _variance_prior), "mlp", "reg1"),
     }

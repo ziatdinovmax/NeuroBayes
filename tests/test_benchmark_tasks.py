@@ -50,3 +50,20 @@ def test_training_points_avoid_the_gap():
     gap_cols = (45, 56)
     cols = d["X_train"][:, 1] * (75 - 1)
     assert not np.any((cols >= gap_cols[0] - 1e-9) & (cols < gap_cols[1]))
+
+
+def test_runner_configs_work_on_refs_without_num_bayesian_layers():
+    """A/B runs against refs from before num_bayesian_layers get the equivalent
+    num_probabilistic_layers (N = K - 1 for MLPs and ConvNets)."""
+    from types import SimpleNamespace
+    import runner
+
+    class OldPartialBNN:
+        def __init__(self, net, num_probabilistic_layers=None, probabilistic_layer_names=None):
+            pass
+
+    old = SimpleNamespace(PartialBNN=OldPartialBNN)
+    assert runner.init_kwargs(old, runner.CONFIGS["pbnn_bayes2"]) == {"num_probabilistic_layers": 1}
+    assert runner.init_kwargs(old, runner.CONFIGS["pbnn_bayes3"]) == {"num_probabilistic_layers": 2}
+    import neurobayes as nb
+    assert runner.init_kwargs(nb, runner.CONFIGS["pbnn_bayes2"]) == {"num_bayesian_layers": 2}
